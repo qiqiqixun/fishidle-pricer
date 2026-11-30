@@ -24,16 +24,19 @@
 2. 点下面的链接安装脚本（浏览器会弹出 Tampermonkey 的安装页）
 
    - 主线路：https://raw.githubusercontent.com/qiqiqixun/fishidle-pricer/main/fishidle-pricer.user.js
-   - 国内加速：https://cdn.jsdelivr.net/gh/qiqiqixun/fishidle-pricer@main/fishidle-pricer.user.js
+   - 国内加速（固定 v1.6.0）：https://cdn.jsdelivr.net/gh/qiqiqixun/fishidle-pricer@v1.6.0/fishidle-pricer.user.js
+   - 国内加速（最新版，CDN 同步可能滞后几小时）：https://cdn.jsdelivr.net/gh/qiqiqixun/fishidle-pricer@main/fishidle-pricer.user.js
 
 3. 打开 `https://fishidle.com/game/...`，页面上会出现一个小「价」图标，点开即用
 
-浮层支持拖动、右下角拖拽缩放、按钮收起；位置、尺寸、参数、材料价都会记在 localStorage。
+浮层里左栏多了「市场 · 行情榜」：买价/量、卖价/量、成交价、指导价一屏看清，并按你当前的有效小时/加速/口径算出「按卖价卖一天净赚多少」；详情里点「用市价」即把行情价填成我的售价。行情每 **30 分钟**才请求一次接口（游戏限流 60 次/分钟，这个频率远低于上限）。网页版因浏览器跨域限制读不到游戏接口，可用「粘贴 JSON 导入」或在游戏页用脚本。
+
+浮层支持拖动、右下角拖拽缩放、按钮收起；位置、尺寸、参数、材料价、行情缓存都会记在 localStorage。
 
 ## 口径与边界
 
 - **单件满产口径**：一次产出算一件的单件价，产出 ×2 的按两件摊工时，给出的是「一件卖多少钱」
-- **纯本地计算**：不登录、不自动操作、不向游戏发请求，不会影响你的角色
+- **纯本地计算**：不登录、不自动操作、不代替你点任何按钮。唯一的联网行为是「市场」行情榜读一次公开的 `/api/market/prices`（30 分钟一次），不涉及账号数据
 - **155 条配方无法估算**：材料来自战斗掉落（兔皮、狼皮、星核碎片等），没有稳定工时来源，界面标「缺材料来源」，不给估算值
 - 数据版本：`ce8e1be2a1298e72`（items `92cc4252eb444e0a`），游戏更新后配方变动需同步
 
