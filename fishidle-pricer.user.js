@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         FishIdle 定价器
 // @namespace    fishidle.pricer
-// @version      1.6.1
+// @version      1.6.2
 // @description  在 FishIdle 游戏页叠加定价浮层：目标日收益 → 每件该卖多少钱；也可填自己的售价，反算日均收入与分均收入。支持按类别分别设加速、材料可逐个选择自产或外购。
 // @author       you
 // @match        https://fishidle.com/*
@@ -12,8 +12,9 @@
 
 (function () {
   'use strict';
-  const FQ_VER = '1.6.1';
-  if (window.__fqPricerLoaded) { console.log('[FishIdle 定价器] 已加载过，跳过重复挂载'); return; }
+  const FQ_VER = '1.6.2';
+  if (window.top !== window.self) return; // 只在顶层页面挂载，避免 iframe 里重复画一套
+  if (document.getElementById('fq-root')) { console.log('[FishIdle 定价器] 已有实例，跳过重复挂载'); return; }
   window.__fqPricerLoaded = true;
   console.log('%c[FishIdle 定价器] v' + FQ_VER + ' 启动中…', 'color:#4dd6b0;font-weight:700');
 
@@ -227,9 +228,44 @@
   launch.textContent = '价';
   launch.title = 'FishIdle 定价器（点击展开，可拖动）';
   const pos = LS.get('fq_pos', { x: 18, y: 140 });
+  root.style.zIndex = '2147483647';
   launch.style.left = pos.x + 'px';
   launch.style.top = pos.y + 'px';
   root.appendChild(launch);
+
+  // —— 保活与防遮挡：页面重渲染把节点删掉 / 图标被别的东西盖住时自动救回来 ——
+  const fqCandidates = () => ([
+    { x: parseInt(launch.style.left) || 18, y: parseInt(launch.style.top) || 140 },
+    { x: 18, y: 140 },
+    { x: 18, y: Math.max(140, innerHeight - 96) },
+    { x: Math.max(18, innerWidth - 64), y: 140 }
+  ]);
+  const fqTopmost = () => {
+    const r = launch.getBoundingClientRect();
+    if (!r.width || !r.height) return false;
+    const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!el && root.contains(el);
+  };
+  function fqKeepAlive() {
+    try {
+      if (!root.isConnected) {
+        (document.body || document.documentElement).appendChild(root);
+        console.log('[FishIdle 定价器] 节点被页面移除，已重新挂载');
+        return;
+      }
+      if (panel.style.display !== 'none') return; // 面板打开时不折腾
+      if (fqTopmost()) return;
+      for (const c of fqCandidates()) {
+        launch.style.left = c.x + 'px';
+        launch.style.top = c.y + 'px';
+        if (fqTopmost()) { LS.set('fq_pos', c); console.log('[FishIdle 定价器] 图标被遮挡，已挪到可见位置', c); return; }
+      }
+      document.documentElement.appendChild(root);
+      root.style.zIndex = '2147483647';
+    } catch (e) {}
+  }
+  setInterval(fqKeepAlive, 2500);
+  setTimeout(fqKeepAlive, 1200);
 
   const panel = document.createElement('div');
   panel.className = 'fq-panel';
