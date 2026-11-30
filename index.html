@@ -6,7 +6,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
 <script>// ==UserScript==
 // @name         FishIdle 定价器
 // @namespace    fishidle.pricer
-// @version      1.5.1
+// @version      1.6.0
 // @description  在 FishIdle 游戏页叠加定价浮层：目标日收益 → 每件该卖多少钱；也可填自己的售价，反算日均收入与分均收入。支持按类别分别设加速、材料可逐个选择自产或外购。
 // @author       you
 // @match        https://fishidle.com/*
@@ -93,6 +93,39 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
   .fq-card .bad{color:var(--red);font-size:10.5px;margin-top:4px}
   .fq-card .chips{margin-top:5px;color:#8494a2;font-size:10.2px;line-height:1.5;max-height:2.8em;overflow:hidden}
   .fq-empty{padding:32px;color:var(--dim);text-align:center;grid-column:1/-1}
+  /* 市场行情 */
+  .fq-grid.mkt{display:block;overflow:auto;padding:8px 10px 12px}
+  .mktbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--dim);
+    background:#12171c;border:1px solid var(--line);border-radius:8px;padding:7px 10px;margin-bottom:8px}
+  .mktbar b{color:var(--teal)}
+  .mktbar .mktbtn{margin-left:auto;background:#1d242a;border:1px solid var(--line);color:#a9b6c2;border-radius:6px;
+    padding:4px 10px;font-size:11.5px;cursor:pointer}
+  .mktbar .mktbtn:hover:not([disabled]){border-color:#4dd6b0;color:#4dd6b0}
+  .mktbar .mktbtn[disabled]{opacity:.5;cursor:default}
+  .mktbar a.mktbd{color:#6f8291;font-size:10.5px;text-decoration:none;border-bottom:1px dashed #46525d}
+  .mktscroll{overflow:auto;border:1px solid var(--line);border-radius:8px}
+  .mkttab{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+  .mkttab th{position:sticky;top:0;background:#1a2027;color:#8fa0ae;font-weight:600;font-size:11px;
+    text-align:right;padding:7px 9px;border-bottom:1px solid var(--line);white-space:nowrap;z-index:1}
+  .mkttab th:first-child{text-align:left}
+  .mkttab td{padding:6px 9px;border-bottom:1px solid #1b2229;text-align:right;color:#c3ccd6;white-space:nowrap}
+  .mkttab td:first-child{text-align:left;color:#e8edf2}
+  .mkttab tr.ok{cursor:pointer}
+  .mkttab tbody tr:hover{background:#1a2229}
+  .mkttab .dot{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:6px;vertical-align:1px}
+  .mkttab .q{color:#6f7e8c;font-size:10.5px}
+  .mkttab td.rev{color:#8fe0c4;font-weight:600}
+  .mkttab td.none{color:#5c6874}
+  .mktpaste{margin-top:8px;display:flex;gap:8px;align-items:flex-start}
+  .mktpaste textarea{flex:1;min-height:64px;background:#0d1115;border:1px solid var(--line);border-radius:8px;
+    color:#cfd8e1;padding:7px 9px;font:11.5px/1.45 ui-monospace,Menlo,monospace;resize:vertical}
+  .mktnote{padding:10px;font-size:11.5px;color:#93a0ad;line-height:1.6}
+  .fq-usemkt{background:#1d3a34;border:1px solid #3d6a60;color:#8fe0c4;border-radius:6px;padding:4px 9px;
+    font-size:11px;cursor:pointer}
+  .fq-usemkt:hover{border-color:#4dd6b0;color:#4dd6b0}
+  .fq-panel.fq-compact .mktpaste{flex-direction:column}
+  .fq-panel.fq-compact .mktpaste .mktbtn{margin-left:0;align-self:flex-end}
+  .fq-panel.fq-compact .mkttab th,.fq-panel.fq-compact .mkttab td{padding:6px 7px;font-size:11.5px}
   .fq-drawer{position:absolute;left:0;right:0;bottom:0;max-height:60%;background:#0e1216;border-top:1px solid #46545f;overflow-y:auto;padding:12px 16px 16px;display:none;z-index:30;box-shadow:0 -16px 34px #000b}
   .fq-drawer.show{display:block}
   .fq-dh{display:flex;align-items:center;gap:8px;margin-bottom:8px}
@@ -218,6 +251,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     </div>
     <div class="fq-body">
       <aside class="fq-side">
+        <h2>市场</h2><div class="fq-nav" id="fq-navMarket"></div>
         <h2>采集</h2><div class="fq-nav" id="fq-navGather"></div>
         <h2>制造</h2><div class="fq-nav" id="fq-navCraft"></div>
       </aside>
@@ -259,7 +293,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
   const saved = LS.get('fq_state', {});
   const state = Object.assign({
     mode: 'craft', prof: 'Artisan', cat: '', skill: '采矿', area: '', tier: '', q: '', dens: 0,
-    target: 10000, hours: 24, acc: 0, yieldMode: 'avg', matMode: 'self', open: null
+    target: 10000, hours: 24, acc: 0, yieldMode: 'avg', matMode: 'self', open: null, mcat: ''
   }, saved);
   state.open = null;
   const priceStore = LS.get('fq_prices', {});
@@ -367,6 +401,72 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     return `hsl(${hues[(n - 1) % 8]} 55% 42%)`;
   }
 
+  /* ---------------- 市场行情（30 分钟才请求一次） ---------------- */
+  const MKT_TTL = 30 * 60 * 1000;
+  const MKT_URL = 'https://fishidle.com/api/market/prices';
+  let mkt = LS.get('fq_market', null);   // {at, updatedAt, list:[{n,l,b,bq,s,sq,t,g}]}
+  let mktBusy = false, mktErr = '', mktMapCache = null;
+  const mktAge = () => (mkt ? Date.now() - mkt.at : Infinity);
+  const mktLeft = () => Math.max(0, MKT_TTL - mktAge());
+  const hhmmss = t => { const d = new Date(t); return isNaN(d.getTime()) ? '—' : d.toTimeString().slice(0, 8); };
+  const isGamePage = /(^|\.)fishidle\.com$/i.test(location.hostname);
+
+  function mktLookup() {
+    if (!mktMapCache) {
+      mktMapCache = {};
+      if (mkt) for (const it of mkt.list) if (!mktMapCache[it.n] || it.l === 0) mktMapCache[it.n] = it;
+    }
+    return mktMapCache;
+  }
+  const mktOf = n => (mkt ? mktLookup()[n] || null : null);
+
+  function mktIngest(j) {
+    mkt = {
+      at: Date.now(), updatedAt: j.updatedAt || '',
+      list: (j.items || []).map(it => ({
+        n: it.name, l: it.enhancementLevel | 0,
+        b: it.bestBuyPrice, bq: it.buyQuantity | 0,
+        s: it.bestSellPrice, sq: it.sellQuantity | 0,
+        t: it.lastTradePrice, g: it.guidePrice
+      }))
+    };
+    mktMapCache = null;
+    try { LS.set('fq_market', mkt); } catch (e) {}
+  }
+  // 30 分钟内不重复请求；manual=true 也只在已过期时才真正发请求
+  function loadMarket(manual) {
+    if (mktBusy) return;
+    if (!manual && mkt && mktLeft() > 0) return;
+    mktBusy = true; mktErr = '';
+    if (state.mode === 'market') render();
+    const url = isGamePage ? '/api/market/prices' : MKT_URL;
+    fetch(url, { credentials: 'omit', cache: 'no-store' })
+      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(j => {
+        mktIngest(j); mktBusy = false;
+        if (state.mode === 'market') render(); else renderGrid();
+      })
+      .catch(e => {
+        mktBusy = false; mktErr = String((e && e.message) || e);
+        if (state.mode === 'market') render();
+      });
+  }
+
+  function mktCatOf(n) {
+    if (recipes[n]) return recipes[n][0].profession;
+    if (gather[n]) return 'gather';
+    const meta = metaItems[n] || {};
+    return meta.type === 'Crafted' ? 'other' : 'mat';
+  }
+  function mktCalc(it) {
+    const u = effTime(it.n);
+    const perDay = (u === Infinity || !u) ? 0 : state.hours * 3600 / u;
+    const mc = state.matMode === 'buy' ? matCost(it.n) : 0;
+    const sell = it.s || it.t || 0;
+    const net = Math.max(0, sell - mc);
+    return { u, perDay, mc, sell, net, day: net * perDay };
+  }
+
   /* ---------------- 侧栏 / 中列 ---------------- */
   function buildNav() {
     $('#fq-navGather').innerHTML = SKILLS.map(s => {
@@ -385,9 +485,27 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     $('#fq-navCraft').querySelectorAll('a').forEach(a => a.onclick = () => {
       state.mode = 'craft'; state.prof = a.dataset.prof; state.cat = ''; state.open = null; render();
     });
+    const mktCnt = mkt ? mkt.list.filter(x => x.l === 0).length : 0;
+    $('#fq-navMarket').innerHTML = `<a data-kind="market" class="${state.mode === 'market' ? 'on' : ''}">
+      <span class="ic">市</span><span>行情榜</span><span class="n">${mktCnt || ''}</span></a>`;
+    $('#fq-navMarket').querySelectorAll('a').forEach(a => a.onclick = () => {
+      state.mode = 'market'; state.open = null; render();
+      loadMarket(false);          // 只有超过 30 分钟才真正请求
+    });
   }
 
   function buildMid() {
+    if (state.mode === 'market') {
+      const base = mkt ? mkt.list.filter(x => x.l === 0) : [];
+      const cats = [['', '全部'], ['gather', '采集'], ['Artisan', '工匠'], ['Smithing', '锻造'],
+                    ['Tailoring', '裁缝'], ['Cooking', '烹饪'], ['mat', '材料'], ['other', '其他']];
+      $('#fq-mid').innerHTML = `<div class="grp">行情 · 分类</div>` + cats.map(([k, label]) => {
+        const cnt = k ? base.filter(x => mktCatOf(x.n) === k).length : base.length;
+        return `<a data-mcat="${k}" class="${state.mcat === k ? 'on' : ''}">${label}<span class="c">${cnt}</span></a>`;
+      }).join('');
+      $('#fq-mid').querySelectorAll('a').forEach(a => a.onclick = () => { state.mcat = a.dataset.mcat; state.open = null; render(); });
+      return;
+    }
     if (state.mode === 'gather') {
       const areas = nodes.filter(n => n.skill === state.skill);
       if (!state.area || !areas.some(a => a.area === state.area)) state.area = areas[0].area;
@@ -435,8 +553,79 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     </div>`;
   }
 
+  function renderMarket(g) {
+    const q = state.q.trim();
+    const left = mktLeft();
+    const bar = mkt
+      ? `<div class="mktbar">行情更新于 <b>${hhmmss(mkt.updatedAt || mkt.at)}</b> · 30 分钟请求一次${left > 0
+          ? `，${Math.ceil(left / 60000)} 分钟后可刷新` : '，现在可刷新'}${mktBusy ? ' · 请求中…' : ''}
+          <button class="mktbtn" id="fq-mktRefresh" ${left > 0 || mktBusy ? 'disabled' : ''}>刷新</button>
+          <a class="mktbd" href="${MKT_URL}" target="_blank" rel="noreferrer">原始接口</a></div>`
+      : `<div class="mktbar">${mktBusy ? '正在读取行情…' : (mktErr ? '读取失败：' + mktErr : '还没有行情数据')}
+          <button class="mktbtn" id="fq-mktRefresh" ${mktBusy ? 'disabled' : ''}>读取行情</button>
+          <a class="mktbd" href="${MKT_URL}" target="_blank" rel="noreferrer">原始接口</a></div>`;
+
+    let rows = (mkt ? mkt.list.filter(x => x.l === 0) : []).filter(it =>
+      (!q || it.n.includes(q)) &&
+      (!state.mcat || mktCatOf(it.n) === state.mcat) &&
+      (!state.tier || String((metaItems[it.n] || {}).tier) === state.tier));
+    rows = rows.map(it => ({ it, c: mktCalc(it) }));
+    rows.sort((a, b) => (b.c.day - a.c.day) || ((b.it.s || 0) - (a.it.s || 0)) || a.it.n.localeCompare(b.it.n, 'zh'));
+
+    const body = rows.map(({ it, c }) => {
+      const tier = (metaItems[it.n] || {}).tier;
+      return `<tr class="${c.perDay ? 'ok' : ''}" data-mn="${encodeURIComponent(it.n)}">
+        <td><span class="dot" style="background:${tierColor(tier)}"></span>${it.n}</td>
+        <td>${it.b ? fmtMoney(it.b) : '—'}<span class="q">/${it.bq ? fmt(it.bq) : 0}</span></td>
+        <td>${it.s ? fmtMoney(it.s) : '—'}<span class="q">/${it.sq ? fmt(it.sq) : 0}</span></td>
+        <td>${it.t ? fmtMoney(it.t) : '—'}</td>
+        <td>${it.g ? fmtMoney(it.g) : '—'}</td>
+        <td class="${c.day ? 'rev' : 'none'}">${c.day ? fmtMoney(c.day) : '—'}</td>
+      </tr>`;
+    }).join('');
+
+    const table = rows.length
+      ? `<div class="mktscroll"><table class="mkttab">
+          <thead><tr><th>物品</th><th>买价/量</th><th>卖价/量</th><th>成交</th><th>指导</th>
+          <th>日${state.matMode === 'buy' ? '净' : ''}收益</th></tr></thead>
+          <tbody>${body}</tbody></table></div>
+          <div class="mktnote">按当前参数（${state.hours} 小时 · 加速 ${state.acc}% · ${state.matMode === 'buy' ? '材料外购，已扣材料成本' : '全自产'}）用「卖价」估算日收益，无价格时退用「成交」；点有收益的行可看详情。共 ${rows.length} 项。</div>`
+      : `<div class="fq-empty">${mkt ? '这个分类下没有匹配的物品' : '点上面的「读取行情」获取市场价'}</div>`;
+
+    const paste = (!isGamePage && (!mkt || mktErr))
+      ? `<div class="mktpaste"><textarea id="fq-mktJson" placeholder="网页版受浏览器跨域限制，读不到游戏接口。把 https://fishidle.com/api/market/prices 的整段 JSON 粘到这里点「导入」，或在游戏页用油猴脚本（同源，可直接读）。"></textarea>
+         <button class="mktbtn" id="fq-mktImport">导入</button></div>` : '';
+
+    g.className = 'fq-grid mkt';
+    g.innerHTML = bar + table + paste;
+
+    const rb = $('#fq-mktRefresh');
+    if (rb) rb.onclick = () => loadMarket(true);
+    const ib = $('#fq-mktImport');
+    if (ib) ib.onclick = () => {
+      try {
+        const txt = $('#fq-mktJson').value.trim();
+        const j = JSON.parse(txt);
+        if (!j.items || !j.items.length) throw new Error('没有 items 字段');
+        mktIngest(j); render();
+      } catch (e) { alert('导入失败：' + e.message); }
+    };
+    g.querySelectorAll('tr[data-mn]').forEach(tr => tr.onclick = () => {
+      const n = decodeURIComponent(tr.dataset.mn);
+      if (recipes[n]) { state.open = n; openCraftDetail(n); return; }
+      const gm = gather[n];
+      if (gm) {
+        const node = nodes.find(x => x.skill === gm.skill && x.area === gm.area);
+        const y = node && node.yields.find(z => z.name === n);
+        if (node && y) { state.open = null; openGatherDetail(node, y); }
+      }
+    });
+  }
+
   function renderGrid() {
     const q = state.q.trim(), g = $('#fq-grid');
+    if (state.mode === 'market') { renderMarket(g); return; }
+    g.className = 'fq-grid';
     if (state.mode === 'craft') {
       let list = Object.keys(recipes).filter(n => {
         const r = recipes[n][0];
@@ -517,6 +706,12 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
       refreshRevUI(perDay, mc, hasBuy);
       renderGrid();                       // 卡片上的收益行同步更新
     };
+    const ub = $('.fq-usemkt');
+    if (ub) ub.onclick = () => {
+      inp.value = fmtMoney(parseFloat(ub.dataset.p));
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+    };
   }
 
   function openCraftDetail(name) {
@@ -546,6 +741,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
             <input id="fq-myprice" type="text" inputmode="decimal" placeholder="${fmtMoney(c.price)}" value="${myOf(name) ? fmtMoney(myOf(name)) : ''}">
             <span class="hint">填了按你的价算收益，留空按目标收益</span>
             ${state.matMode === 'buy' ? `<span class="net" id="fq-net"></span>` : ''}
+            ${(() => { const m = mktOf(name); const p = m && (m.s || m.t); return p ? `<button class="fq-usemkt" data-p="${p}">用市价 ${fmtMoney(p)}</button>` : ''; })()}
           </div>
           <div class="fq-kpi">
             <div><div class="k">单件耗时（含前置，已加速）</div><div class="v">${c.u === Infinity ? '∞' : c.u.toFixed(2) + ' s'}</div></div>
@@ -592,6 +788,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
             <span class="k">我的售价（金/件）</span>
             <input id="fq-myprice" type="text" inputmode="decimal" placeholder="${fmtMoney(c.price)}" value="${myOf(y.name) ? fmtMoney(myOf(y.name)) : ''}">
             <span class="hint">填了按你的价算收益，留空按目标收益</span>
+            ${(() => { const m = mktOf(y.name); const p = m && (m.s || m.t); return p ? `<button class="fq-usemkt" data-p="${p}">用市价 ${fmtMoney(p)}</button>` : ''; })()}
           </div>
           <div class="fq-kpi">
           <div><div class="k">单件耗时</div><div class="v">${c.unit.toFixed(2)} s</div></div>
@@ -646,7 +843,9 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     $('#fq-tiers').innerHTML = ['', 1, 2, 3, 4, 5, 6, 7, 8].map(t =>
       `<button data-t="${t}" class="${(state.tier === String(t) || (!state.tier && !t)) ? 'on' : ''}">${t ? 'T' + t : '全部'}</button>`).join('');
     $('#fq-tiers').querySelectorAll('button').forEach(b => b.onclick = () => { state.tier = b.dataset.t; render(); });
-    $('#fq-sum').innerHTML = `目标 <b>${fmtMoney(state.target)}</b>/天 · <b>${state.hours}</b>小时 · 默认加速 <b>${state.acc}%</b> · ${state.yieldMode === 'min' ? '保底产量' : '平均产量'} · ${state.matMode === 'buy' ? '材料外购' : '全自产'} · 分类加速 ${Object.keys(accMap).length} 项${Object.keys(myStore).length ? ` · 已填价 ${Object.keys(myStore).length} 个` : ''}`;
+    $('#fq-sum').innerHTML = state.mode === 'market'
+      ? `行情 ${mkt ? `更新于 <b>${hhmmss(mkt.updatedAt || mkt.at)}</b> · 30 分钟一次` : '未读取'} · <b>${state.hours}</b>小时 · 加速 <b>${state.acc}%</b> · ${state.matMode === 'buy' ? '材料外购' : '全自产'} · 日收益按卖价估${Object.keys(myStore).length ? ` · 已填价 ${Object.keys(myStore).length} 个` : ''}`
+      : `目标 <b>${fmtMoney(state.target)}</b>/天 · <b>${state.hours}</b>小时 · 默认加速 <b>${state.acc}%</b> · ${state.yieldMode === 'min' ? '保底产量' : '平均产量'} · ${state.matMode === 'buy' ? '材料外购' : '全自产'} · 分类加速 ${Object.keys(accMap).length} 项${Object.keys(myStore).length ? ` · 已填价 ${Object.keys(myStore).length} 个` : ''}`;
     renderGrid();
     buildAccBox();
     $('#fq-foot').innerHTML = `数据：${DATA.meta.recipes} 条配方 / ${DATA.meta.nodes} 个采集区域 · 版本 ${DATA.meta.versions.recipes} · 全部本地计算`;
@@ -664,6 +863,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
   $('#fq-target').value = fmtMoney(state.target).replace('—', '0');
   $('#fq-hours').value = state.hours;
   $('#fq-acc').value = state.acc;
+  $('#fq-q').value = state.q || '';
   $('#fq-target').oninput = e => { const v = parseAmount(e.target.value); if (v > 0) { state.target = v; refreshKeep(); } };
   $('#fq-target').onblur = e => { e.target.value = fmtMoney(state.target).replace('—', '0'); };
   $('#fq-hours').oninput = e => { state.hours = +e.target.value || 0; refreshKeep(); };
@@ -792,6 +992,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     panel.style.display = 'flex';
     const compact = applyLayout();
     lockBg(compact);
+    if (state.mode === 'market') loadMarket(false);   // 超过 30 分钟才真正发请求
     if (compact) { panel.style.left = '0px'; panel.style.top = '0px'; return; }
     const bw = panel.offsetWidth, bh = panel.offsetHeight;
     if (savedBox && savedBox.x != null) {
@@ -845,5 +1046,6 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
   });
 
   render();
+  if (state.mode === 'market') loadMarket(false);
 })();
 </script></body></html>
