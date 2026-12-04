@@ -3,21 +3,10 @@
 <style>html,body{margin:0;height:100%;background:#0c0f13;overflow:hidden}
 body::after{content:"点击左上「价」图标展开定价器";position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);color:#3a4750;font:14px "PingFang SC",sans-serif}</style>
 </head><body>
-<script>// ==UserScript==
-// @name         FishIdle 定价器
-// @namespace    fishidle.pricer
-// @version      1.8.6
-// @description  在 FishIdle 游戏页叠加定价浮层：目标日收益 → 每件该卖多少钱；行情榜可吸附在游戏右侧栏，脱离后可自由拉伸并显示买价/卖价/成交/指导/日净收益；支持按专业独立加速、材料逐个自产或外购。
-// @author       you
-// @match        https://fishidle.com/*
-// @grant        none
-// @run-at       document-idle
-// @noframes
-// ==UserScript==
-
+<script>
 (function () {
   'use strict';
-  const FQ_VER = '1.8.6';
+  const FQ_VER = '1.9.0';
   if (window.top !== window.self) return; // 只在顶层页面挂载，避免 iframe 里重复画一套
   // 已有旧实例（版本升级 / 重复注入）先清掉再挂新的，避免多套侧栏叠在一起把页面拖卡
   const __old = document.querySelectorAll('#fq-root');
@@ -104,7 +93,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
   .fq-card .chips{margin-top:5px;color:#8494a2;font-size:10.2px;line-height:1.5;max-height:2.8em;overflow:hidden}
   .fq-empty{padding:32px;color:var(--dim);text-align:center;grid-column:1/-1}
   /* 市场行情 */
-  .fq-grid.mkt{display:block;overflow:auto;padding:8px 10px 12px}
+  .fq-grid.g2{grid-template-columns:repeat(2,minmax(0,1fr))}.fq-inlbar{margin-left:8px;padding:2px 8px;border-radius:999px;max-width:460px;overflow:hidden;text-overflow:ellipsis;background:rgba(77,214,176,.10);color:#4dd6b0;font-size:11px;line-height:1.5;white-space:nowrap;letter-spacing:.2px;font-variant-numeric:tabular-nums;cursor:default}.fq-inl{box-sizing:border-box;width:100%;padding-left:30px;margin:-1px 0 3px;font-size:10px;line-height:1.3;color:#77848f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:default;letter-spacing:.2px;font-variant-numeric:tabular-nums}.fq-inl.on{color:#4dd6b0}.fq-grid.mkt{display:block;overflow:auto;padding:8px 10px 12px}
   .mktbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--dim);
     background:#12171c;border:1px solid var(--line);border-radius:8px;padding:7px 10px;margin-bottom:8px}
   .mktbar b{color:var(--teal)}
@@ -465,6 +454,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
         <div class="fq-nav" id="fq-navMarket" hidden></div>
         <h2>采集</h2><div class="fq-nav" id="fq-navGather"></div>
         <h2>制造</h2><div class="fq-nav" id="fq-navCraft"></div>
+        
       </aside>
       <aside class="fq-mid" id="fq-mid"></aside>
       <main class="fq-main">
@@ -518,7 +508,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
   const state = Object.assign({
     mode: 'craft', prof: 'Artisan', cat: '', skill: '采矿', area: '', tier: '', q: '', dens: 0,
     target: 10000, hours: 24, acc: 0, yieldMode: 'avg', matMode: 'self', open: null, mcat: '',
-    dock: 0, dq: '', dcat: '', dsub: '', dtier: '', dmode: 'game'
+    dock: 0, dq: '', dcat: '', dsub: '', dtier: '', dmode: 'game', gkey: 'g:采集', gtarget: 'next'
   }, saved);
   state.open = null;
   if (state.mode === 'market') state.mode = 'craft';   // 行情榜改为独立悬浮侧栏，计价器内不再有该页
@@ -755,6 +745,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
   }
 
   function buildMid() {
+    if (state.mode === 'growth') { buildGrowthMid(); return; }
     if (state.mode === 'market') {
       const base = mkt ? mkt.list.filter(x => x.l === 0) : [];
       const cats = GAME_CATS;
@@ -1208,6 +1199,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
   function renderGrid() {
     const q = state.q.trim(), g = $('#fq-grid');
     if (state.mode === 'market') { renderMarket(g); return; }
+    if (state.mode === 'growth') { renderGrowth(g); return; }
     g.className = 'fq-grid';
     if (state.mode === 'craft') {
       let list = Object.keys(recipes).filter(n => {
@@ -1494,7 +1486,596 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
 
   /* ---------------- 渲染 ---------------- */
   function memoClear() { for (const k in memo) delete memo[k]; }
+
+  /* ---------------- 成长（经验进度） ---------------- */
+  // 游戏「帮助 → 经验表 → 生活技能」：1–200 级，本级升下一级所需经验（第 200 项用 0 占位）
+  const LIFE_NEED = [180,180,180,180,276,276,276,276,299,437,598,759,966,1219,1936,2332,2816,3344,3916,4884,5632,6468,7392,8404,9504,10692,11968,13376,14828,19671,21646,23779,26070,28440,32785,35550,38473,41554,44793,48190,51666,55300,59092,62963,77112,87448,98600,110568,123352,144840,160344,176936,194480,212976,232696,253504,275264,298248,322320,465300,500720,537460,575960,615780,692120,737440,784520,833140,883520,935440,988900,1044120,1100660,1158960,1310648,1376734,1444550,1513750,1584680,1740380,1782246,1824112,1865632,1907498,1949018,1990192,2031366,2072194,2112676,2153158,2193294,2233430,2272874,2312318,2351416,2390168,2428574,2466634,2504348,2541716,2579084,2615760,2652090,2688074,2723712,2759004,2793950,2828550,2862804,2896712,2930274,2963490,2996014,3028538,3060370,3092202,3123342,3154482,3184930,3215378,3245134,3274890,3303954,3332672,3361390,3389416,3417442,3445122,3472110,3499098,3525740,3552036,3577986,3603590,3629194,3654106,3679018,3703584,3727804,3751678,3775552,3799080,3822262,3845098,3867934,3890424,3912568,3934712,3956164,3977962,3999068,4020174,4040934,4061694,4082108,4102176,4122244,4142312,4161688,4181410,4200440,4219470,4238500,4257184,4275868,4294206,4312198,4330536,4348182,4366174,4383474,4401120,4418420,4435374,4452328,4469282,4485890,4502498,4519106,4535368,4551630,4567546,4583462,4599378,4615294,4630864,4646088,4661658,4676882,4692106,4706984,4722208,4737086,4751618,4766496,4781028,4795214,4809746,4823932,0];
+  const LIFE_CUM = [0];
+  for (let i = 0; i < LIFE_NEED.length; i++) LIFE_CUM.push(LIFE_CUM[i] + (LIFE_NEED[i] || 0));
+  const TIER_LV_LIST = [1, 10, 20, 35, 50, 65, 80];
+  const G_SKILL_EN = { 采矿: 'Mining', 伐木: 'Logging', 采集: 'Gathering', 钓鱼: 'Fishing' };
+  const GROW_KEYS = ['g:采矿', 'g:伐木', 'g:采集', 'g:钓鱼', 'c:Artisan', 'c:Smithing', 'c:Tailoring', 'c:Cooking'];
+  const growthManual = LS.get('fq_growth', {});
+  const tierNum = t => +String(t == null ? '' : t).replace(/[^0-9]/g, '') || 1;
+
+  // 扩展内容脚本跑在隔离世界，读不到页面的 __vue_app__；由 bridge.js（world: MAIN）用 postMessage 递快照
+  let fqBridgeSnap = null;
+  try {
+    window.addEventListener('message', e => {
+      const d = e.data;
+      if (d && d.__fqGrowthSnap) fqBridgeSnap = d.__fqGrowthSnap;
+    });
+  } catch (e) {}
+  function gameStore() {
+    if (fqBridgeSnap && fqBridgeSnap.skills) return fqBridgeSnap;
+    try {
+      const el = document.querySelector('#app');
+      const app = el && el.__vue_app__;
+      const pinia = app && app.config && app.config.globalProperties && app.config.globalProperties.$pinia;
+      return (pinia && pinia._s && pinia._s.get('game')) || null;
+    } catch (e) { return null; }
+  }
+  const gLabel = k => (k[0] === 'g' ? k.slice(2) : PROF[k.slice(2)]);
+  const gIcon = k => (k[0] === 'g' ? SKILL_ICON[k.slice(2)] : PROF_ICON[k.slice(2)]);
+  function gLevel(key) {
+    const g = gameStore();
+    if (g) {
+      if (key[0] === 'g') {
+        const s = (g.skills || []).find(x => x.skillType === G_SKILL_EN[key.slice(2)]);
+        if (s && s.level) return { lv: s.level, xp: s.experience || 0, next: s.nextLevelExp || LIFE_NEED[s.level - 1] || 0, src: 'game' };
+      } else {
+        const c = g.craftingSkillLevels && g.craftingSkillLevels[key.slice(2)];
+        if (c && c.level) return { lv: c.level, xp: c.experience || 0, next: c.nextLevelExp || LIFE_NEED[c.level - 1] || 0, src: 'game' };
+      }
+    }
+    const m = growthManual[key];
+    if (m && m.lv) {
+      const lv = Math.max(1, Math.min(200, m.lv));
+      return { lv, xp: m.xp || 0, next: LIFE_NEED[lv - 1] || 0, src: 'manual' };
+    }
+    return { lv: 0, xp: 0, next: 0, src: 'none' };
+  }
+  const gSmooth = t => { t = Math.max(0, Math.min(1, t)); return 3 * t * t - 2 * t * t * t; };
+  const gSlow = lv => (lv <= 70 ? 1 : lv >= 150 ? 0.425 : 1 + (0.425 - 1) * gSmooth((lv - 70) / 80));
+  // 单次经验 = 基础 × 等级差惩罚（等级 − 阶位×29）× 70 级后缓速，见游戏「f(x) 经验算法」
+  function gXp(base, tier, lv) {
+    let v = base || 0;
+    const over = lv - (tier || 1) * 29;
+    if (over > 0) v = Math.max(1, Math.round(v * Math.max(1 / Math.pow(1 + 0.04 * over, 2.3), 0.001)));
+    return Math.max(1, Math.round(v * gSlow(lv)));
+  }
+  function gXpInfo(base, tier, lv) {
+    const raw = base || 0;
+    const over = lv - (tier || 1) * 29;
+    let pen = 1;
+    if (over > 0) pen = Math.max(1 / Math.pow(1 + 0.04 * over, 2.3), 0.001);
+    const slow = gSlow(lv);
+    return { val: Math.max(1, Math.round(Math.max(1, Math.round(raw * pen)) * slow)), pen, slow, over };
+  }
+  function gMaxTier(lv) { let m = 1; for (let i = 0; i < TIER_LV_LIST.length; i++) if (lv >= TIER_LV_LIST[i]) m = i + 1; return m; }
+  function gActs(key, lv) {
+    const maxT = gMaxTier(lv), out = [];
+    if (key[0] === 'g') {
+      const sk = key.slice(2), acc = accS(sk);
+      for (const n of nodes) {
+        if (n.skill !== sk) continue;
+        const tier = tierNum(n.tier);
+        if (tier > maxT) continue;
+        const sec = n.sec / (1 + acc / 100);
+        const xp = gXp(n.xp, tier, lv);
+        out.push({ name: n.area, sub: n.tier + (acc ? ' · 加速' + acc + '%' : ''), sec, xp, rate: xp / sec * 3600 });
+      }
+    } else {
+      const pf = key.slice(2);
+      for (const nm of Object.keys(recipes)) {
+        const r = recipes[nm][0];
+        if (r.profession !== pf) continue;
+        const tier = tierNum(itTier(nm));
+        if (tier > maxT) continue;
+        const acc = accC(r.category);
+        const sec = r.sec / (1 + acc / 100);
+        const xp = gXp(r.xp, tier, lv);
+        out.push({ name: nm, sub: (r.category || '') + (acc ? ' · 加速' + acc + '%' : ''), sec, xp, rate: xp / sec * 3600 });
+      }
+    }
+    out.sort((a, b) => b.rate - a.rate);
+    return out;
+  }
+  const gTarget = lv => {
+    const t = state.gtarget;
+    if (t === '' || t === 'next') return Math.min(200, lv + 1);
+    const n = +t;
+    return (!n || n <= lv) ? Math.min(200, lv + 1) : Math.min(200, n);
+  };
+  const gNextTier = lv => { for (const x of TIER_LV_LIST) if (x > lv) return x; return 200; };
+  function gDur(sec) {
+    if (!isFinite(sec) || sec < 0) return '—';
+    sec = Math.round(sec);
+    const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    if (d) return d + '天' + h + '小时';
+    if (h) return h + '小时' + m + '分';
+    if (m) return m + '分' + s + '秒';
+    return s + '秒';
+  }
+  /* ---------------- 游戏侧栏内嵌成长行 ---------------- */
+  const INLINE_KEY = {
+    '采矿': 'g:采矿', '伐木': 'g:伐木', '采集': 'g:采集', '钓鱼': 'g:钓鱼',
+    '工匠': 'c:Artisan', '锻造': 'c:Smithing', '裁缝': 'c:Tailoring', '烹饪': 'c:Cooking',
+  };
+  const gDurShort = sec => {
+    if (!isFinite(sec) || sec <= 0) return '—';
+    sec = Math.round(sec);
+    const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.round(sec % 3600 / 60);
+    if (d) return d + 'd' + h + 'h';
+    if (h) return h + 'h' + (m ? m + 'm' : '');
+    if (m) return m + 'm';
+    return sec + 's';
+  };
+  function inlineActiveKey() {
+    let ca = null;
+    const g = gameStore();
+    if (g) ca = g.currentActivity || (g.activity && g.activity.current) || null;
+    const probe = [];
+    if (ca && typeof ca === 'object') {
+      for (const k of ['skillType', 'skill', 'profession', 'name', 'label', 'type', 'skillName']) {
+        const v = ca[k];
+        if (typeof v === 'string' && v) probe.push(v);
+      }
+    }
+    if (probe.length) {
+      const str = probe.join(' ');
+      for (const cn of Object.keys(INLINE_KEY)) if (str.indexOf(cn) >= 0) return INLINE_KEY[cn];
+      const low = str.toLowerCase();
+      for (const key of Object.keys(INLINE_KEY)) {
+        if (key[0] !== 'g') continue;
+        const en = String(G_SKILL_EN[key.slice(2)] || '').toLowerCase();
+        if (en && low.indexOf(en) >= 0) return key;
+      }
+    }
+    // DOM 兜底：当前行动那条上同时有「秒/次」和技能名
+    const cands = document.querySelectorAll('[class*="activity"],[class*="current"],.action-bar');
+    for (const el of cands) {
+      const t = el.innerText || '';
+      if (t.indexOf('秒/次') < 0 && t.indexOf('秒 / 次') < 0) continue;
+      for (const cn of Object.keys(INLINE_KEY)) if (t.indexOf(cn) >= 0) return INLINE_KEY[cn];
+    }
+    return '';
+  }
+  function actBarHost() {
+    // 1) 用「停止」按钮定位那一条
+    const btns = document.querySelectorAll('button');
+    for (const b of btns) {
+      const t = (b.textContent || '').trim();
+      if (t.indexOf('停止') < 0) continue;
+      const r = b.getBoundingClientRect();
+      if (!r.height || r.top > 200) continue;
+      let host = b.parentElement;
+      for (let i = 0; i < 4 && host; i++) {
+        if ((host.innerText || '').indexOf('秒/次') >= 0) return host;
+        host = host.parentElement;
+      }
+      return b.parentElement;
+    }
+    // 2) 兜底：顶部区域里最内层含「秒/次」的节点，用它的父级当整条
+    const roots = [document.querySelector('header'), document.body];
+    for (const root of roots) {
+      if (!root) continue;
+      const cands = [...root.querySelectorAll('*')].filter(el => {
+        if ((el.innerText || '').indexOf('秒/次') < 0) return false;
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && r.top < 200;
+      });
+      if (!cands.length) continue;
+      let deep = cands[cands.length - 1];
+      for (const el of cands) if (deep.contains(el) && el !== deep) deep = el;
+      return deep.parentElement || deep;
+    }
+    return null;
+  }
+  // 从行动条里抠出「当前真正在做的动作」：名字 + 实际秒/次
+  function barInfo() {
+    const host = actBarHost();
+    if (!host) return null;
+    const txt = (host.innerText || '').replace(/\s+/g, ' ');
+    const m = txt.match(/(\d+(?:\.\d+)?)\s*秒\s*\/\s*次/);
+    const sec = m ? parseFloat(m[1]) : 0;
+    let act = null;
+    for (const n of nodes) {
+      if (n.area && txt.indexOf(n.area) >= 0) {
+        act = { name: n.area, base: n.xp, tier: tierNum(n.tier), key: 'g:' + n.skill, sec: n.sec, kind: 'gather' };
+        break;
+      }
+    }
+    if (!act) {
+      for (const nm of Object.keys(recipes)) {
+        if (txt.indexOf(nm) >= 0) {
+          const r = recipes[nm][0];
+          act = { name: nm, base: r.xp, tier: tierNum(itTier(nm)), key: 'c:' + r.profession, sec: r.sec, kind: 'craft' };
+          break;
+        }
+      }
+    }
+    return { host, txt, sec, act };
+  }
+  /* ---------------- 顶部行动条胶囊 ---------------- */
+  const CAP_CFG = Object.assign({ color: '#4ade80', target: {} }, LS.get('fq_cap', {}));
+  if (!CAP_CFG.target || typeof CAP_CFG.target !== 'object') CAP_CFG.target = {};
+  const capSave = () => LS.set('fq_cap', CAP_CFG);
+  const capTargetOf = (key, lv) => {
+    const t = Math.round(+CAP_CFG.target[key]);
+    if (isFinite(t) && t > lv) return Math.min(200, t);
+    return Math.min(200, lv + 1);
+  };
+  function renderInline() {
+    const bi = barInfo();
+    const old = document.querySelector('.fq-inlbar');
+    if (!bi || !bi.host || !bi.act) { if (old) old.remove(); return; }
+    const act = bi.act;
+    const inf = gLevel(act.key);
+    if (!inf.lv) { if (old) old.remove(); return; }
+    const tgt = capTargetOf(act.key, inf.lv);
+    const cum = lv => (lv >= 1 && lv <= LIFE_CUM.length ? LIFE_CUM[lv - 1] : 0);
+    const need = Math.max(0, cum(tgt) - cum(inf.lv) - inf.xp);
+    const sec = bi.sec > 0 ? bi.sec : (act.sec || 0);
+    const xpPer = gXpInfo(act.base, act.tier, inf.lv).val;
+    const times = (need > 0 && xpPer > 0) ? Math.ceil(need / xpPer) : 0;
+    const col = CAP_CFG.color || '#4ade80';
+    const lbl = act.key[0] === 'g' ? act.key.slice(2) : gLabel(act.key);
+
+    let bar = old;
+    if (!bar) { bar = document.createElement('span'); bar.className = 'fq-inlbar'; }
+    bar.style.cssText = 'display:inline-flex;align-items:center;gap:7px;margin-left:8px;padding:2px 8px;' +
+      'border-radius:999px;background:rgba(255,255,255,.07);font-size:12px;line-height:1.6;white-space:nowrap;' +
+      'color:' + col + ';font-variant-numeric:tabular-nums;';
+    bar.title = lbl + ' → 目标 Lv.' + tgt + '\n还需 ' + fmt(need) + ' xp（单次 +' + xpPer + ' xp）\n还需 ' +
+      fmt(times) + ' 次 · 单次 ' + (sec || 0).toFixed(1) + ' 秒\n≈ ' + (times ? gDurShort(times * sec) : '—') +
+      '\n点右侧齿轮改颜色和目标等级';
+    const narrow = window.innerWidth < 520;
+    const parts = narrow
+      ? ['<b style="font-weight:600">' + lbl + '</b>',
+         '<span>Lv.' + inf.lv + '→' + tgt + '</span>',
+         '<span>' + (times ? '≈' + gDurShort(times * sec) : '—') + '</span>']
+      : ['<b style="font-weight:600">' + lbl + '</b>',
+         '<span>Lv.' + inf.lv + '→' + tgt + '</span>',
+         '<span>' + (times ? fmt(times) + '次' : '—') + '</span>',
+         '<span>' + (times ? '≈' + gDurShort(times * sec) : '—') + '</span>'];
+    bar.innerHTML = parts.join('<span style="opacity:.35">·</span>');
+    const gear = document.createElement('button');
+    gear.textContent = '⚙';
+    gear.title = '胶囊设置（字体颜色 / 目标等级）';
+    gear.style.cssText = 'all:unset;cursor:pointer;padding:0 1px 0 3px;font-size:12px;line-height:1;opacity:.8;color:' + col + ';';
+    gear.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); openSettings(); };
+    bar.appendChild(gear);
+    if (bar.parentElement !== bi.host) bi.host.appendChild(bar);
+  }
+
+  /* ---------------- 胶囊设置：贴在胶囊旁的小浮窗 ---------------- */
+  const SET_KEYS = ['g:采集', 'g:伐木', 'g:采矿', 'g:钓鱼', 'c:Artisan', 'c:Smithing', 'c:Tailoring', 'c:Cooking'];
+  const SET_COLORS = ['#4ade80', '#ffd166', '#7cc4ff', '#ff9ecd', '#ffffff'];
+  function openSettings() {
+    const ex = document.getElementById('fq-capbox');
+    if (ex) { ex.remove(); return; }
+    buildSettings();
+  }
+  function buildSettings() {
+    const vw = window.innerWidth, vh = window.innerHeight, narrow = vw < 520;
+    const col = CAP_CFG.color || '#4ade80';
+    const w = Math.min(narrow ? vw - 14 : 290, vw - 14);
+    const box = document.createElement('div');
+    box.id = 'fq-capbox';
+    box.style.cssText = 'position:fixed;z-index:2147483400;width:' + w + 'px;max-height:' + Math.round(vh * 0.76) +
+      'px;overflow:auto;-webkit-overflow-scrolling:touch;box-sizing:border-box;' +
+      'background:rgba(15,20,24,.975);color:#dfe6f0;border:1px solid #2f3a44;border-radius:12px;' +
+      'box-shadow:0 14px 34px #000b;padding:10px 11px 11px;' +
+      'font:12px/1.55 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;';
+
+    const sw = SET_COLORS.map(c =>
+      '<button data-c="' + c + '" title="' + c + '" style="all:unset;cursor:pointer;width:' + (narrow ? 26 : 20) + 'px;height:' +
+      (narrow ? 26 : 20) + 'px;border-radius:50%;background:' + c + ';box-shadow:0 0 0 ' +
+      (c.toLowerCase() === col.toLowerCase() ? '2px #fff' : '0 transparent') + ';"></button>'
+    ).join('');
+
+    const cells = SET_KEYS.map(k => {
+      const inf = gLevel(k), lv = inf.lv || 1;
+      return '<label style="display:flex;align-items:center;gap:5px;background:#141a20;border:1px solid #232c34;' +
+        'border-radius:8px;padding:4px 7px;">' +
+        '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + gLabel(k) +
+        '<span style="opacity:.42;font-size:10.5px"> Lv.' + (inf.lv || '—') + '</span></span>' +
+        '<input class="fq-setT" data-k="' + k + '" type="number" step="1" min="' + (lv + 1) + '" max="200" value="' +
+        capTargetOf(k, lv) + '" inputmode="numeric" style="all:unset;width:34px;text-align:right;color:' + col +
+        ';font-variant-numeric:tabular-nums;"></label>';
+    }).join('');
+
+    box.innerHTML =
+      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">' +
+      '<b style="font-size:13px">胶囊设置</b>' +
+      '<button id="fq-capClose" title="关闭" style="all:unset;cursor:pointer;padding:0 6px;font-size:15px;line-height:1;opacity:.6">✕</button></div>' +
+      '<div style="display:flex;align-items:center;gap:' + (narrow ? 10 : 7) + 'px;margin-bottom:10px">' + sw +
+      '<input id="fq-capColor" type="color" value="' + col + '" title="自定义颜色"' +
+      ' style="all:unset;cursor:pointer;width:' + (narrow ? 26 : 22) + 'px;height:' + (narrow ? 26 : 22) +
+      'px;border:1px solid #2f3a44;border-radius:6px;background:#141a20;"></div>' +
+      '<div style="opacity:.5;font-size:10.5px;margin-bottom:5px">目标等级（留空＝升一级）</div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">' + cells + '</div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px">' +
+      '<button id="fq-capReset" style="all:unset;cursor:pointer;padding:3px 10px;border:1px solid #2f3a44;border-radius:8px;opacity:.85">恢复默认</button>' +
+      '<span style="opacity:.38;font-size:10px">按游戏经验表算</span></div>';
+    document.body.appendChild(box);
+
+    // 位置：贴在胶囊下方；下面放不下就放上面
+    const cap = document.querySelector('.fq-inlbar');
+    const place = () => {
+      const bh = box.offsetHeight || 240;
+      let x = narrow ? 7 : 200, y = 90;
+      if (cap && cap.getBoundingClientRect().width) {
+        const r = cap.getBoundingClientRect();
+        x = r.left;
+        y = r.bottom + 8;
+        if (y + bh > vh - 8) y = Math.max(8, r.top - bh - 8);
+      }
+      box.style.left = Math.round(Math.min(Math.max(6, x), Math.max(6, vw - w - 6))) + 'px';
+      box.style.top = Math.round(Math.min(Math.max(6, y), Math.max(6, vh - bh - 6))) + 'px';
+    };
+    place();
+    requestAnimationFrame(place);
+
+    const close = () => { if (box.isConnected) box.remove(); };
+    box.querySelector('#fq-capClose').onclick = close;
+    document.addEventListener('keydown', function esc(ev) {
+      if (ev.key !== 'Escape') return;
+      document.removeEventListener('keydown', esc);
+      close();
+    });
+    setTimeout(() => {
+      const off = ev => {
+        if (!box.isConnected) { document.removeEventListener('pointerdown', off, true); return; }
+        if (box.contains(ev.target) || (ev.target.closest && ev.target.closest('.fq-inlbar'))) return;
+        box.remove(); document.removeEventListener('pointerdown', off, true);
+      };
+      document.addEventListener('pointerdown', off, true);
+    }, 0);
+
+    box.querySelector('#fq-capReset').onclick = () => {
+      CAP_CFG.color = '#4ade80'; CAP_CFG.target = {}; capSave();
+      box.remove(); buildSettings();
+      try { renderInline(); } catch (e) {}
+    };
+    box.querySelectorAll('[data-c]').forEach(b => {
+      b.onclick = () => {
+        CAP_CFG.color = b.dataset.c; capSave();
+        box.querySelectorAll('[data-c]').forEach(x => {
+          x.style.boxShadow = '0 0 0 ' + (x.dataset.c.toLowerCase() === b.dataset.c.toLowerCase() ? '2px #fff' : '0 transparent');
+        });
+        box.querySelector('#fq-capColor').value = b.dataset.c;
+        box.querySelectorAll('.fq-setT').forEach(t => { t.style.color = b.dataset.c; });
+        try { renderInline(); } catch (e) {}
+      };
+    });
+    box.querySelector('#fq-capColor').oninput = e => {
+      CAP_CFG.color = e.target.value; capSave();
+      box.querySelectorAll('[data-c]').forEach(x => { x.style.boxShadow = '0 0 0 0 transparent'; });
+      box.querySelectorAll('.fq-setT').forEach(t => { t.style.color = e.target.value; });
+      try { renderInline(); } catch (e) {}
+    };
+    box.querySelectorAll('.fq-setT').forEach(inp => {
+      inp.oninput = () => {
+        const k = inp.dataset.k, n = Math.round(+inp.value);
+        if (!isFinite(n) || n <= 0) delete CAP_CFG.target[k];
+        else CAP_CFG.target[k] = Math.min(200, n);
+        capSave();
+        try { renderInline(); } catch (e) {}
+      };
+    });
+  }
+  /* ---------------- 开始制作 / 采集对话框：升级预估（照 FishIdle HUD 的样子） ---------------- */
+  const FQ_DLG_ID = 'fq-dlg-info';
+  const fqDlgRow = (k, v, accent) =>
+    '<div style="display:flex;justify-content:space-between;gap:16px;' + (accent ? 'font-weight:700;' : '') + '">' +
+    '<span style="opacity:.7;">' + k + '</span>' +
+    '<span style="color:' + (accent ? '#4ade80' : 'inherit') + ';">' + v + '</span></div>';
+  const fqCum = lv => (lv >= 1 && lv <= LIFE_CUM.length ? LIFE_CUM[lv - 1] : 0);
+  function fqDlgTargetInfo(name, isGather) {
+    let key = '', per = 0, t = 0, unit = '件', title = name;
+    if (isGather) {
+      let node = null;
+      for (const n of nodes) {
+        if (!n.yields) continue;
+        const hit = n.yields.find(y => y.name === name || name.indexOf(y.name) === 0 || y.name.indexOf(name) === 0);
+        if (hit) { node = n; break; }
+      }
+      if (!node) return null;
+      key = 'g:' + node.skill; per = node.xp; t = node.sec; unit = '次';
+      title = name + '（' + node.skill + ' ' + node.tier + '）';
+    } else if (recipes[name]) {
+      const r = recipes[name][0];
+      key = 'c:' + r.profession; per = r.xp; t = r.sec;
+      title = name + '（' + (PROF[r.profession] || r.profession) + '）';
+    } else {
+      return null;
+    }
+    const inf = gLevel(key);
+    if (!inf.lv || !inf.next) return null;
+    return { key, per, t, unit, title, lv: inf.lv, xp: inf.xp, next: inf.next };
+  }
+  function fqDlgMount() {
+    if (!/(^|\.)fishidle\.com$/.test(location.hostname)) return;
+    const dlg = document.querySelector('[role=dialog]');
+    const old = document.getElementById(FQ_DLG_ID);
+    if (!dlg) { if (old) old.remove(); return; }
+    const text = (dlg.innerText || '').replace(/\s+/g, ' ');
+    if (text.indexOf('重复次数') < 0) { if (old) old.remove(); return; }
+    const gm = text.match(/开始(?:采集|钓鱼|伐木|采矿)\s*[×x]\s*([^\s]+)/);
+    const am = text.match(/开始炼金\s*[×x]\s*([^\s]+)/);
+    const mm = gm || am || text.match(/开始(?!采集|战斗|炼金)[^×\s]*\s*[×x]\s*([^\s]+)/);
+    if (!mm) { if (old) old.remove(); return; }
+    const name = mm[1];
+    const info = fqDlgTargetInfo(name, !!gm);
+    if (!info) { if (old) old.remove(); return; }
+
+    const keepTarget = old && old.dataset.name === name ? (+old.dataset.target || info.lv + 1) : info.lv + 1;
+    if (old && old.dataset.name === name && old.parentElement) {
+      // 同一配方：只刷新数字，避免输入框被打断
+      fqDlgRender(old, info, keepTarget);
+      return;
+    }
+    if (old) old.remove();
+
+    const anchor = [...dlg.querySelectorAll('button')].find(b => (b.innerText || '').trim() === '添加到队列');
+    let target = anchor ? anchor.closest('div') : null;
+    if (!target) {
+      target = [...dlg.querySelectorAll('div')]
+        .filter(d => !d.querySelector('div') && (d.innerText || '').indexOf('重复次数') >= 0 && (d.innerText || '').length < 200).pop() || null;
+    }
+    if (!target || !target.parentNode) return;
+
+    const host = document.createElement('div');
+    host.id = FQ_DLG_ID;
+    host.dataset.name = name;
+    host.dataset.target = String(keepTarget);
+    host.style.cssText = 'margin:8px 0;padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.7;' +
+      'background:rgba(120,160,255,.08);border:1px dashed rgba(120,160,255,.35);color:inherit;';
+    host.innerHTML = '<div class="fq-drows"></div>' +
+      '<label style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12px;">' +
+      '<span style="opacity:.7;">目标等级</span>' +
+      '<input class="fq-dtarget" type="number" step="1" min="' + (info.lv + 1) + '" max="200" value="' + keepTarget + '"' +
+      ' style="all:unset;width:56px;text-align:center;padding:2px 4px;border:1px solid rgba(120,160,255,.35);' +
+      'border-radius:6px;background:rgba(120,160,255,.08);color:inherit;">' +
+      '<span style="opacity:.55;">按游戏帮助的生活技能经验表计算</span></label>';
+    target.parentNode.insertBefore(host, target);
+
+    const inp = host.querySelector('.fq-dtarget');
+    inp.addEventListener('input', () => {
+      const n = Math.round(+inp.value);
+      if (!isFinite(n)) return;
+      const t2 = Math.min(200, Math.max(info.lv + 1, n));
+      host.dataset.target = String(t2);
+      fqDlgRender(host, info, t2);
+    });
+    fqDlgRender(host, info, keepTarget);
+  }
+  function fqDlgRender(host, info, target) {
+    const box = host.querySelector('.fq-drows');
+    if (!box) return;
+    const need = Math.max(0, (fqCum(target) || 0) - (fqCum(info.lv) || 0) - info.xp);
+    const times = info.per > 0 ? Math.ceil(need / info.per) : 0;
+    let html = fqDlgRow('升到 Lv.' + target + '（还需 ' + short(need) + ' xp）', times ? fmt(times) + ' 次' : '单次经验待采样', true);
+    if (info.t > 0) html += fqDlgRow('预计时间（单次 ≈ ' + info.t.toFixed(1) + ' 秒）', '≈ ' + gDur(times * info.t), true);
+
+    const dlg = host.closest('[role=dialog]');
+    const rep = dlg ? dlg.querySelector('input[aria-label="重复次数"]') : null;
+    const raw = (rep && rep.value ? String(rep.value) : '').trim();
+    const cnt = raw === '∞' || raw.toUpperCase() === 'MAX' ? Infinity : (isFinite(+raw) && +raw > 0 ? Math.floor(+raw) : null);
+    if (cnt === Infinity) {
+      html += fqDlgRow('本次 ∞ 次', '料尽为止', true);
+    } else if (cnt) {
+      html += fqDlgRow('本次 ' + fmt(cnt) + ' 次',
+        (info.t > 0 ? '≈ ' + gDur(cnt * info.t) : '—') + ' · +' + short(cnt * info.per) + ' xp', true);
+    }
+    if (info.t > 0) {
+      const perHour = Math.round(3600 / info.t);
+      html += fqDlgRow('每小时', '≈' + fmt(perHour) + ' ' + info.unit + ' · +' + short(perHour * info.per) + ' xp');
+    }
+    box.innerHTML = html;
+  }
+  function short(n) {
+    if (!isFinite(n)) return '—';
+    n = Math.round(n);
+    if (n >= 1e9) return (n / 1e9).toFixed(n >= 1e10 ? 0 : 1).replace(/\.0$/, '') + 'B';
+    if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M';
+    if (n >= 1e4) return (n / 1e3).toFixed(n >= 1e5 ? 0 : 1).replace(/\.0$/, '') + 'K';
+    return String(n);
+  }
+
+  function inlineWatch() {
+    const host = document.querySelector('header') || document.querySelector('.game-layout__sidebar--left');
+    if (!host || host.__fqInlWatch) return;
+    host.__fqInlWatch = 1;
+    let timer = 0;
+    new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { try { renderInline(); } catch (e) {} }, 400);
+    }).observe(host, { childList: true, subtree: true });
+  }
+
+  function growthCard(key) {
+    const inf = gLevel(key), label = gLabel(key), icon = gIcon(key);
+    if (!inf.lv) {
+      return `<div class="fq-card" data-gk="${key}" style="cursor:default">
+        <div class="ch"><span class="icon" style="background:#2a333b">${icon}</span><span class="nm">${label}</span><span class="tb">未读取</span></div>
+        <div class="l2">没读到游戏里的等级：在游戏页打开本面板即可自动读；也可手填当前等级</div>
+        <div class="l3"><input class="fq-glv" data-gk="${key}" type="number" min="1" max="200" placeholder="当前等级" style="width:104px;background:#1b2026;border:1px solid #3a4750;color:#dfe6f0;border-radius:6px;padding:3px 6px"></div>
+      </div>`;
+    }
+    const tgt = gTarget(inf.lv);
+    const need = Math.max(0, (LIFE_CUM[tgt - 1] || 0) - (LIFE_CUM[inf.lv - 1] || 0) - inf.xp);
+    const acts = gActs(key, inf.lv), best = acts[0];
+    const times = best ? Math.ceil(need / best.xp) : 0;
+    const pct = inf.next ? Math.max(0, Math.min(100, inf.xp / inf.next * 100)) : 0;
+    const nTier = gNextTier(inf.lv);
+    const toTier = Math.max(0, (LIFE_CUM[nTier - 1] || 0) - (LIFE_CUM[inf.lv - 1] || 0) - inf.xp);
+    return `<div class="fq-card" data-gk="${key}">
+      <div class="ch"><span class="icon" style="background:#2a333b">${icon}</span>
+        <span class="nm">${label}</span><span class="tb">Lv.${inf.lv}${inf.src === 'manual' ? ' · 手填' : ''}</span></div>
+      <div style="height:5px;background:#1b2026;border-radius:3px;overflow:hidden;margin:3px 0 6px"><div style="height:100%;width:${pct.toFixed(1)}%;background:linear-gradient(90deg,#2f9e7a,#5fd0a8)"></div></div>
+      <div class="l2">本级 ${inf.xp ? fmt(inf.xp) : '0'} / ${fmt(inf.next)} xp（${pct.toFixed(1)}%）· 还差 <b style="color:#f5c451">${fmt(Math.max(0, inf.next - inf.xp))}</b></div>
+      <div class="l2">到 Lv.${tgt} 还需 <b>${fmt(need)}</b> xp · 单次 +${best ? best.xp : 0}${best ? '（' + best.name + '）' : ''}</div>
+      <div class="l3"><span class="p">${best ? fmt(times) + ' 次' : '—'}</span><span class="u">${best ? best.sec.toFixed(1) + ' 秒/次' : ''}</span><span class="d">${best ? gDur(times * best.sec) : ''}</span></div>
+      <div class="l2">下一阶位 Lv.${nTier} 还差 ${fmt(toTier)} xp · 最快 ≈ ${best ? fmt(Math.round(best.rate)) + ' xp/时' : '—'}</div>
+    </div>`;
+  }
+  function renderGrowth(g) {
+    if (!g) return;
+    g.className = 'fq-grid g2';
+    const hasGame = !!gameStore();
+    const bar = `<div class="fq-card" style="grid-column:1/-1;cursor:default">
+      <div class="l2">${hasGame ? '已读到游戏数据：等级与经验来自当前角色，进入本页/每 6 秒刷新' : '没读到游戏数据：请在 fishidle.com 游戏页使用本脚本；或在卡片里手填当前等级（按该级 0 经验起算）'}</div>
+      <div class="l2">口径：经验表取自游戏「帮助 → 经验表 → 生活技能」；单次经验已含等级差惩罚（等级 − 阶位×29）与 70 级后缓速；时间按你设的采集技能 / 制作类别加速折算。</div>
+    </div>`;
+    g.innerHTML = bar + GROW_KEYS.map(growthCard).join('');
+    g.querySelectorAll('.fq-card[data-gk]').forEach(c => {
+      c.onclick = ev => { if (ev.target.classList.contains('fq-glv')) return; openGrowthDetail(c.dataset.gk); };
+    });
+    g.querySelectorAll('.fq-glv').forEach(inp => {
+      inp.onchange = () => {
+        const v = Math.max(1, Math.min(200, +inp.value || 0));
+        if (!v) return;
+        growthManual[inp.dataset.gk] = { lv: v, xp: 0 };
+        LS.set('fq_growth', growthManual);
+        renderGrowth(g);
+      };
+    });
+  }
+  function buildGrowthMid() {
+    const inf = gLevel(state.gkey);
+    const opts = [['next', '升一级'], ['10', 'Lv.10 · T2'], ['20', 'Lv.20 · T3'], ['35', 'Lv.35 · T4'], ['50', 'Lv.50 · T5'], ['65', 'Lv.65 · T6'], ['80', 'Lv.80 · T7'], ['100', 'Lv.100'], ['150', 'Lv.150'], ['200', 'Lv.200']];
+    $('#fq-mid').innerHTML = `<div class="grp">${gLabel(state.gkey)}${inf.lv ? ' · Lv.' + inf.lv : ''} · 目标等级</div>` +
+      opts.map(([v, t]) => `<a data-gt="${v}" class="${state.gtarget === v ? 'on' : ''}">${t}${v !== 'next' && inf.lv && +v <= inf.lv ? '<span class="c">已过</span>' : ''}</a>`).join('');
+    $('#fq-mid').querySelectorAll('a').forEach(a => a.onclick = () => { state.gtarget = a.dataset.gt; render(); });
+  }
+  function openGrowthDetail(key) {
+    const inf = gLevel(key);
+    if (!inf.lv) return;
+    const acts = gActs(key, inf.lv).slice(0, 14);
+    const tgt = gTarget(inf.lv);
+    const need = Math.max(0, (LIFE_CUM[tgt - 1] || 0) - (LIFE_CUM[inf.lv - 1] || 0) - inf.xp);
+    const rows = acts.map(a => `<div class="row"><span class="k">${a.name} <span style="color:#7d8b99;font-size:11px">${a.sub}</span></span>
+      <span class="v">+${a.xp} · ${a.sec.toFixed(1)}s · ${fmt(Math.round(a.rate))}/时</span></div>`).join('');
+    showDrawer(`<div class="fq-dh"><span class="t">${gLabel(key)} Lv.${inf.lv}</span>
+      <span style="color:#8fa0ae;font-size:11.5px">${inf.xp} / ${inf.next} xp · 到 Lv.${tgt} 还需 ${fmt(need)} xp · 按 xp/小时 排序</span>
+      <button class="x" id="fq-closeDrawer">关闭</button></div>
+      <div class="fq-dbody"><div class="fq-dcol" style="flex:1">
+        <div class="fq-tree">${rows || '<div class="fq-empty">当前等级没有可用动作</div>'}</div>
+        <div class="fq-kpi">
+          <div><div class="k">升到 Lv.${tgt}</div><div class="v">${fmt(need)} xp</div></div>
+          <div><div class="k">最快动作</div><div class="v g">${acts[0] ? acts[0].name : '—'}</div></div>
+          <div><div class="k">需要次数</div><div class="v">${acts[0] ? fmt(Math.ceil(need / acts[0].xp)) + ' 次' : '—'}</div></div>
+          <div><div class="k">折合时间</div><div class="v g">${acts[0] ? gDur(Math.ceil(need / acts[0].xp) * acts[0].sec) : '—'}</div></div>
+        </div>
+      </div></div>`);
+    $('#fq-closeDrawer').onclick = () => { $('#fq-drawer').className = 'fq-drawer'; };
+  }
+
   function render() {
+    if (state.mode === 'growth') state.mode = 'gather';
     const accInp = $('#fq-acc');
     if (accInp && document.activeElement !== accInp) accInp.value = accNow();
     const accLbl = $('#fq-accLbl');
@@ -1502,6 +2083,9 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     const tierBar = $('#fq-tiers');
     if (tierBar) tierBar.style.display = state.mode === 'gather' ? 'none' : '';
     buildNav(); buildMid();
+    const _gTop = panel.querySelector('.fq-top'), _gPar = panel.querySelector('.fq-params');
+    if (_gTop) _gTop.style.display = state.mode === 'growth' ? 'none' : '';
+    if (_gPar) _gPar.style.display = state.mode === 'growth' ? 'none' : '';
     $('#fq-tiers').innerHTML = ['', 1, 2, 3, 4, 5, 6, 7, 8].map(t =>
       `<button data-t="${t}" class="${(state.tier === String(t) || (!state.tier && !t)) ? 'on' : ''}">${t ? 'T' + t : '全部'}</button>`).join('');
     $('#fq-tiers').querySelectorAll('button').forEach(b => b.onclick = () => { state.tier = b.dataset.t; render(); });
@@ -1522,6 +2106,12 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     if (state.open && recipes[state.open]) openCraftDetail(state.open);
   }
   function refresh() { memoClear(); state.open = null; $('#fq-drawer').className = 'fq-drawer'; render(); }
+  setInterval(() => {
+    try { renderInline(); } catch (e) {}
+    if (state.mode !== 'growth') return;
+    if (!panel || panel.style.display === 'none') return;
+    try { renderGrowth($('#fq-grid')); } catch (e) {}
+  }, 6000);
 
   /* ---------------- 事件 ---------------- */
   $('#fq-target').value = fmtMoney(state.target).replace('—', '0');
@@ -1760,6 +2350,9 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
   }
 
   render();
+  try { renderInline(); inlineWatch(); fqDlgMount(); } catch (e) {}
+  setInterval(() => { try { fqDlgMount(); } catch (e) {} }, 700);
+  document.addEventListener('click', () => setTimeout(() => { try { fqDlgMount(); } catch (e) {} }, 120), true);
   if (state.mode === 'market') loadMarket(false);
   console.log('%c[FishIdle 定价器] v' + FQ_VER + ' 已就绪' +
     (document.getElementById('fq-root') ? '，左上角「价」图标点开即可' : '，但 #fq-root 没挂上'),
