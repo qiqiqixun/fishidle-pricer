@@ -6,7 +6,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
 <script>
 (function () {
   'use strict';
-  const FQ_VER = '1.13.3';
+  const FQ_VER = '1.14.0';
   if (window.top !== window.self) return; // 只在顶层页面挂载，避免 iframe 里重复画一套
   // 已有旧实例（版本升级 / 重复注入）先清掉再挂新的，避免多套侧栏叠在一起把页面拖卡
   const __old = document.querySelectorAll('#fq-root');
@@ -1876,7 +1876,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
           sec: sec, act: act ? act[1] : '', item: (it[1] || '').trim(),
           qty: fqNum(it[2]), xp: xp ? fqNum(xp[2]) : 0,
         };
-        if (!(row.sec > 0) || !(row.qty > 0)) continue;
+        if (!(row.sec >= 1800) || !(row.qty > 0)) continue;   // 不到 30 分钟的样本直接丢掉，别拿来算单价
         let dup = false;
         for (let k = 0; k < list.length; k++) if (list[k].item === row.item && list[k].sec === row.sec) dup = true;
         if (!dup) list.push(row);
@@ -1906,6 +1906,55 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
       return m.xp / crafts;
     }
     return base > 0 ? base * fqXpMult(tier) : 0;
+  }
+  /* ---- 在线产量读数：抓「加速与产量明细」里的 实际时间 / 期望产出（悬停出现时读） ---- */
+  const FQ_BOOT = Date.now();
+  const FQ_YLD_TTL = 900000;                 // 读数 15 分钟后过期，过期自动退回基础产量
+  const FQ_YLD = (() => { try { return JSON.parse(localStorage.getItem('fq_yld') || '{}') || {}; } catch (e) { return {}; } })();
+  let fqYldScanT = 0;
+  function fqYldSave() { try { localStorage.setItem('fq_yld', JSON.stringify(FQ_YLD)); } catch (e) {} }
+  function fqYldScan() {
+    if (FQ_OPT.yld === 0) return;
+    const now = Date.now();
+    if (now - fqYldScanT < 8000 || document.hidden) return;
+    fqYldScanT = now;
+    const a = fqLiveAct();
+    if (!a || !a.name) return;
+    let el = null;
+    const all = document.querySelectorAll('div');
+    const lim = Math.max(0, all.length - 900);
+    for (let i = all.length - 1; i >= lim; i--) {
+      const x = all[i], tc = x.textContent || '';
+      if (tc.length < 40 || tc.length > 1600) continue;
+      if (tc.indexOf('期望产出') < 0 && tc.indexOf('Expected yield') < 0) continue;
+      el = x; break;
+    }
+    if (!el) return;
+    const t = String(el.textContent || '').replace(/\s+/g, ' ');
+    const ms = t.match(/实际时间\s*([\d.]+)/) || t.match(/Actual time[^\d]{0,8}([\d.]+)/i);
+    const my = t.match(/期望产出\s*([\d.]+)/) || t.match(/Expected yield[^\d]{0,8}([\d.]+)/i);
+    if (!ms || !my) return;
+    const sec = parseFloat(ms[1]), y = parseFloat(my[1]);
+    if (!(sec > 0) || !(y > 0)) return;
+    const cur = FQ_YLD[a.name];
+    if (cur && Math.abs(cur.sec - sec) < 1e-6 && Math.abs(cur.y - y) < 1e-6) { cur.t = now; return; }
+    FQ_YLD[a.name] = { t: now, sec: sec, y: y };
+    fqYldSave();
+    try { Object.keys(memo).forEach(k => delete memo[k]); } catch (e) {}
+  }
+  function fqYieldLive(name) {                 // 只有没关开关、且 15 分钟内读过才算数
+    if (!name || FQ_OPT.yld === 0) return null;
+    const r = FQ_YLD[name];
+    if (!r || !(r.sec > 0) || !(r.y > 0) || Date.now() - r.t > FQ_YLD_TTL) return null;
+    return r;
+  }
+  function fqUnitGather(g, name) {             // 采集单件秒数：在线读数 > 离线样本 > 基础产量
+    const lv = fqYieldLive(name);
+    if (lv) return { u: lv.sec / lv.y, src: 'live' };
+    const mm = fqMeasured(name);
+    if (mm && mm.qty > 0 && mm.sec > 0) return { u: mm.sec / mm.qty, src: 'off' };
+    const y = state.yieldMode === 'min' ? g.ymin : (g.ymin + g.ymax) / 2;
+    return { u: g.sec / (1 + accS(g.skill) / 100) / Math.max(y, 0.01), src: 'base' };
   }
   // 行情：直接调游戏公开接口 /api/market/prices（10 分钟一次），给辅料/药水取价
   let FQ_MKT = { t: 0, byId: {}, byName: {}, byNameLvl: {}, byLast: {}, byLastLvl: {}, tmed: {} };
@@ -2038,7 +2087,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
       }).join('') + '</div>';
   }
   /* ---------------- 功能开关（面板右上「设置」） ---------------- */
-  const FQ_OPT_DEF = { sell: 1, growth: 1, capsule: 1, livebar: 1, revLine: 1, sample: 1 };
+  const FQ_OPT_DEF = { sell: 1, growth: 1, capsule: 1, livebar: 1, liveFull: 0, revLine: 1, sample: 1, yld: 1, rmbar: 1 };
   const FQ_OPT = (() => {
     let v = {};
     try { v = JSON.parse(localStorage.getItem('fq_opt') || '{}') || {}; } catch (e) { v = {}; }
@@ -2141,14 +2190,18 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
       fqOptRow('o-cap', '行动条 · 升级胶囊', '贴着行动条的那颗小胶囊：目标等级、还需几次、折合时间', o.capsule) +
       fqOptRow('o-color', '胶囊 · 按专业自动配色', '胶囊主色跟当前行动走；套装对不上时只有胶囊里的套装名变套装色（警示红＝认不出套装名）；关掉就用你手动选的颜色', CAP_CFG.autoColor === 0 ? 0 : 1) +
       fqOptRow('o-live', '行动条 · 实测状态条', '胶囊旁那条灰字：实测秒数、总加速、药水摊销', o.livebar) +
+      fqOptRow('o-livefull', '实测状态条 · 显示完整明细', '默认只显示「6.1s/次 ×2.68 药 9/件」三个数，避免把游戏顶栏撑变形；打开后把每种药水的阶位和库存全列出来', o.liveFull) +
+      fqOptRow('o-rmbar', '行动条 · 修复进度条不扫动', '浏览器开了「减少动效」时，游戏会把行动条动画时长压成 10 微秒，条一帧就满格。打开这个，脚本把游戏原本写的时长按原值写回去（只在检测到被压缩时才动手）', o.rmbar) +
       fqOptRow('o-rev', '卡片 · 售价 → 日净', '配方卡片底部那行「售价 xx → 日净 xx · 分净 xx」', o.revLine) +
       '<h3>计算口径</h3>' +
       fqOptRow('o-as', '自动套用实测加速', '当前在做的专业直接套游戏里的真实加速，不用手填', FQ_R9.autoSpeed) +
       fqOptRow('o-ac', '辅料 / 药水计入成本', '辅料按槽内首条计价，三瓶药水按每瓶 360 秒摊销', FQ_R9.autoCost) +
       fqOptRow('o-sa', '自动采样各专业加速', '做过就记，每项取最近 9 次中位数；关掉就只用你手填的值', o.sample) +
+      fqOptRow('o-yld', '优先用游戏内产量读数', '读到「加速与产量明细」里的期望产出，或离线收益里的真实产出，就按它算单件耗时；15 分钟没新读数自动退回基础产量', o.yld) +
       '<h3>数据</h3>' +
       '<button id="o-meascal" type="button" class="obtn">清空加速采样</button>' +
       '<button id="o-measrun" type="button" class="obtn">清空手填材料价</button>' +
+      '<button id="o-yldcal" type="button" class="obtn">清空产量读数</button>' +
       '<div class="tip">开关立刻生效，记在本机浏览器里（localStorage），换浏览器或清了缓存会回到默认全开。' +
       '顶部胶囊齿轮里的设置项和这里是同一套数据，改哪边都一样。</div>' +
       '<div class="tip">脚本 v' + FQ_VER + ' · 数据版本 ' + (DATA.meta.versions.recipes || '-') + '</div>' +
@@ -2160,9 +2213,12 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
       bind('o-growth', v => { FQ_OPT.growth = v ? 1 : 0; fqOptSave(); if (!v) { const x = document.getElementById('fq-dlg-info'); if (x) x.remove(); } });
       bind('o-cap', v => { FQ_OPT.capsule = v ? 1 : 0; fqOptSave(); if (!v) { const c = document.querySelector('.fq-inlbar'); if (c) c.remove(); } else renderInline(); });
       bind('o-color', v => { CAP_CFG.autoColor = v ? 1 : 0; capSave(); try { renderInline(); } catch (e) {} });
-      bind('o-live', v => { FQ_OPT.livebar = v ? 1 : 0; fqOptSave(); if (!v) document.querySelectorAll('.fq-livebar').forEach(x => x.remove()); });
+      bind('o-live', v => { FQ_OPT.livebar = v ? 1 : 0; fqOptSave(); if (!v) document.querySelectorAll('.fq-livebar').forEach(x => x.remove()); else { try { renderInline(); } catch (e) {} } });
+      bind('o-livefull', v => { FQ_OPT.liveFull = v ? 1 : 0; fqOptSave(); try { renderInline(); } catch (e) {} });
+      bind('o-rmbar', v => { FQ_OPT.rmbar = v ? 1 : 0; fqOptSave(); try { fqBarDurWatch(); } catch (e) {} });
       bind('o-rev', v => { FQ_OPT.revLine = v ? 1 : 0; fqOptSave(); });
       bind('o-sa', v => { FQ_OPT.sample = v ? 1 : 0; fqOptSave(); });
+      bind('o-yld', v => { FQ_OPT.yld = v ? 1 : 0; fqOptSave(); try { Object.keys(memo).forEach(k => delete memo[k]); } catch (e) {} });
       bind('o-as', v => { FQ_R9.autoSpeed = v; r9Save(); try { Object.keys(memo).forEach(k => delete memo[k]); } catch (e) {} });
       bind('o-ac', v => { FQ_R9.autoCost = v; r9Save(); try { Object.keys(memo).forEach(k => delete memo[k]); } catch (e) {} });
       const b1 = q('o-meascal');
@@ -2179,6 +2235,14 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
         try { Object.keys(memo).forEach(k => delete memo[k]); } catch (e) {}
         b2.textContent = '已清空';
         render();
+      };
+      const b3 = q('o-yldcal');
+      if (b3) b3.onclick = ev => {
+        ev.preventDefault();
+        Object.keys(FQ_YLD).forEach(k => delete FQ_YLD[k]);
+        fqYldSave();
+        try { Object.keys(memo).forEach(k => delete memo[k]); } catch (e) {}
+        b3.textContent = '已清空';
       };
     }, 0);
     return html;
@@ -2201,7 +2265,8 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
       '<li><b>加速</b>：按专业、技能、类别分别记；卡片上显示的是当前真正生效的那个百分比。</li>' +
       '<li><b>行情榜</b>：右上角按钮打开，10 分钟更新一次，可搜物品名。</li>' +
       '<li><b>成长页</b>：告诉你还差多少经验到下一级、按现在的速度要多久。</li>' +
-      '<li><b>顶部胶囊</b>：挂在游戏界面上，显示实测秒/次、总加速、药水剩余；点一下打开设置。</li>' +
+      '<li><b>顶部胶囊</b>：挂在游戏界面上，显示专业、套装、目标等级和预计时间；点一下打开设置。</li>' +
+      '<li><b>实测状态条</b>：胶囊右边那串灰字，默认只有「秒/次 · 总加速 · 药水摊销」三个数，完整明细（每种药水的阶位、库存、剩余时间）收在悬停提示里，免得把游戏顶栏挤变形；设置页可切回完整显示。</li>' +
       '<li><b>出售弹窗建议价</b>：卖东西时自动出现，给保本 / 目标 / 抢单三个价，还能按你填的价反算净利和折日均。</li>' +
       '<li><b>实测加速采样</b>：游戏里做过什么，就记下当时的真实倍率，下次直接用。</li>' +
       '</ul>' +
@@ -2209,6 +2274,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
       '<h3>三、数字怎么算出来的</h3>' +
       '<ul>' +
       '<li>单件工时 = <code>基础工时 ÷ (1 + 加速%) ÷ 产量</code></li>' +
+      '<li>但优先用<b>游戏里的真实读数</b>：在线时读「加速与产量明细」的 <code>实际时间 ÷ 期望产出</code>；读不到就用<b>离线收益</b>的 <code>有效挂机 ÷ 产出件数</code>（不到 30 分钟的样本直接丢掉）；两样都没有才回落到基础产量。</li>' +
       '<li>日产量 = <code>有效小时 × 3600 ÷ 单件工时</code></li>' +
       '<li>每件目标价 = <code>目标日收益 ÷ 日产量 + 材料成本 + 药水辅料</code></li>' +
       '<li>材料成本取价顺序：<b>你手填的价 → 行情表 → 自己采的时间成本 → 同阶中位价 × 0.8 → 计 0 并标注</b></li>' +
@@ -2248,6 +2314,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
       '<li>全部是本地计算，不联网、不上传，只读游戏自己已经加载的数据。</li>' +
       '<li>行情 10 分钟才刷一次，价格波动大的物品别踩着点挂。</li>' +
       '<li>产量带随机，日收益按平均或保底估，不可能 1 分不差。</li>' +
+      '<li>产量读数要脚本自己读到才算数：在线读数 15 分钟过期，离线样本要你打开过「离线收益」页。读不到时会退回基础产量，界面上会标明用的是哪一种。</li>' +
       '<li>战斗掉落类材料没有稳定工时，会标「无法用时间换算」，这部分只能手填价。</li>' +
       '</ul>' +
       '</div>';
@@ -2317,14 +2384,54 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     if (!chip) {
       chip = document.createElement('span');
       chip.className = 'fq-livebar';
-      chip.title = '实测状态（读自游戏运行时的当前活动 / 药水槽 / 辅料槽）';
       chip.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); openSettings(); fqSettingsAppend(); };
       host.appendChild(chip);
     }
-    chip.style.cssText = 'display:inline-flex;align-items:center;gap:6px;margin-left:8px;padding:1px 7px;border-radius:999px;' +
-      'background:rgba(255,255,255,.045);font-size:11px;line-height:1.6;white-space:nowrap;color:#93a0ad;cursor:pointer;' +
-      'font-variant-numeric:tabular-nums;max-width:46vw;overflow:hidden;text-overflow:ellipsis';
-    chip.textContent = parts.join(' · ');
+    // 默认只留三个数（秒/次 · 总加速 · 药水摊销），完整明细放悬停提示里：
+    // 游戏顶栏是 flex 排的，多一段长文字会把右侧按钮整排挤走，这行必须短且宽度有上限
+    let txt = parts.join(' · ');
+    if (!FQ_OPT.liveFull) {
+      const a0 = fqLiveAct(), sh = [];
+      if (a0 && a0.tickIntervalSeconds > 0) sh.push(a0.tickIntervalSeconds.toFixed(1) + 's/次');
+      if (a0 && a0.totalBonusPercent != null) sh.push('×' + (1 + a0.totalBonusPercent / 100).toFixed(2));
+      const pp0 = (a0 && a0.tickIntervalSeconds > 0) ? (fqPotCost('speed') + fqPotCost('yield') + fqPotCost('xp')) : 0;
+      if (pp0 > 0) sh.push('药 ' + fmtMoney(pp0 * a0.tickIntervalSeconds / 360) + '/件');
+      if (sh.length) txt = sh.join(' ');
+    }
+    if (!chip._styled) {
+      chip._styled = 1;
+      chip.style.cssText = 'display:inline-flex;align-items:center;gap:6px;margin-left:8px;padding:1px 7px;border-radius:999px;' +
+        'background:rgba(255,255,255,.045);font-size:11px;line-height:1.6;white-space:nowrap;color:#93a0ad;cursor:pointer;' +
+        'font-variant-numeric:tabular-nums;max-width:230px;overflow:hidden;text-overflow:ellipsis';
+    }
+    const full = '实测状态（点一下打开设置）\n' + parts.join('\n');
+    if (chip._txt !== txt) { chip.textContent = txt; chip._txt = txt; }
+    if (chip._full !== full) { chip.title = full; chip._full = full; }
+  }
+
+  /* ---- 这次上线有离线记录、但脚本没读到：顶部给一次性提示（一天最多一次） ---- */
+  const FQ_OFFHINT_KEY = 'fq_offhint';
+  function fqOffHint(host) {
+    if (!host) return;
+    const old = host.querySelector('.fq-offhint');
+    if (fqLogs().length) { if (old) old.remove(); return; }
+    if (Date.now() - FQ_BOOT < 15000) return;
+    const d = new Date();
+    const day = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+    let seen = '';
+    try { seen = localStorage.getItem(FQ_OFFHINT_KEY) || ''; } catch (e) {}
+    if (seen === day) { if (old) old.remove(); return; }
+    if (old) return;
+    try { localStorage.setItem(FQ_OFFHINT_KEY, day); } catch (e) {}   // 只提这一次，别反复烦
+    const chip = document.createElement('span');
+    chip.className = 'fq-offhint';
+    chip.title = '脚本还没读到这次上线的离线收益。点开左侧「离线收益」看一眼，之后算单价就用真实产量；点这里关掉，今天不再提。';
+    chip.style.cssText = 'display:inline-flex;align-items:center;gap:5px;margin-left:8px;padding:1px 8px;' +
+      'border-radius:999px;background:rgba(240,192,96,.13);color:#f0c060;font-size:11px;line-height:1.6;' +
+      'cursor:pointer;white-space:nowrap';
+    chip.textContent = '离线收益未读 · 去看一眼';
+    chip.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); chip.remove(); };
+    host.appendChild(chip);
   }
   function fqSettingsAppend() {
     const box = document.getElementById('fq-capbox');
@@ -2383,6 +2490,48 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
   })();
   setTimeout(fqLoadMkt, 900);
   setInterval(fqSampleSpeed, 2500);   // 每 2.5 秒看一眼行动条，把当前专业/技能的实测倍率记下来
+  setInterval(fqYldScan, 5000);       // 每 5 秒找一次「加速与产量明细」，抓到就记下实际时间与期望产出
+
+  /* ---- 浏览器强制「减少动效」时，游戏会把行动条动画压成 1e-05s，条一帧就满格。
+          这里只在「游戏自己写的时长 ≥200ms，但浏览器实际算出来 <50ms」时，把原时长按 !important 写回去；
+          其余情况一律不碰。 ---- */
+  function fqDurSec(v) {
+    if (!v) return 0;
+    const s = parseFloat(v) || 0;
+    return /ms\s*$/i.test(v) ? s / 1000 : s;
+  }
+  function fqFixBarDur(el) {
+    if (!el || el._fqd === 1) return;
+    const want = fqDurSec(el.style.animationDuration);
+    if (!(want > 0.2)) return;                       // 游戏没写时长就不管
+    const got = fqDurSec(getComputedStyle(el).animationDuration);
+    if (got >= 0.05) return;                          // 没被压缩就不管
+    el._fqd = 1;
+    try {
+      el.style.setProperty('animation-duration', want + 's', 'important');
+      el.style.setProperty('animation-timing-function', 'linear', 'important');
+    } catch (e) {}
+    el._fqd = 0;
+  }
+  function fqBarDurWatch() {
+    if (window.FQ_OPT && window.FQ_OPT.rmbar === 0) return;
+    const bar = document.querySelector('.act-progressbar');
+    if (!bar) return;
+    if (bar._fqo !== 1) {
+      bar._fqo = 1;
+      try {
+        const mo = new MutationObserver(() => {
+          const f = bar.querySelector('.act-progressfill--run');
+          if (f) fqFixBarDur(f);
+        });
+        mo.observe(bar, { subtree: true, childList: true, attributes: true, attributeFilter: ['style'] });
+      } catch (e) {}
+    }
+    const f = bar.querySelector('.act-progressfill--run');
+    if (f) fqFixBarDur(f);
+  }
+  setInterval(fqBarDurWatch, 800);    // 兜底：元素被 Vue 换掉、观察器丢了也能补回来
+
   /* ---- 出售挂单：建议参考价（成本 + 期望收益 ÷ 0.97 手续费还原） ---- */
   function fqPriceSrc(n) {
     const p = parseFloat(priceStore[n]);
@@ -2391,8 +2540,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     try {
       const g = gather[n];
       if (g) {
-        const y = state.yieldMode === 'min' ? g.ymin : (g.ymin + g.ymax) / 2;
-        const ut = g.sec / (1 + accS(g.skill) / 100) / Math.max(y, 0.01);
+        const ut = fqUnitGather(g, n).u;
         if (ut * (state.target / 86400) > 0) return 'time';
       }
     } catch (e) {}
@@ -2428,13 +2576,13 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     if (!key) {
       const g = gather[base];
       if (g) {
-        const gy = state.yieldMode === 'min' ? g.ymin : (g.ymin + g.ymax) / 2;
-        const ut = g.sec / (1 + accS(g.skill) / 100) / Math.max(gy, 0.01);
+        const gu = fqUnitGather(g, base);
+        const ut = gu.u;
         const tc = ut * ((state.target || 0) / 86400);      // 自采这些秒的时间成本
         const boR = tc > 0 ? tc / 0.97 : 0;                 // 保本 = 时间成本 ÷ 0.97（= 保住你设的日均，一分不亏）
         const last = fqLastFor(base, lvl);
         const sug = last > 0 ? last : market;               // 建议 = 最近成交价，没有就用市价
-        return { res: true, base: base, market: market, last: last, unit: ut, cost: tc, dayTarget: (state.target || 0),
+        return { res: true, base: base, market: market, last: last, unit: ut, unitSrc: gu.src, cost: tc, dayTarget: (state.target || 0),
           bo: boR, tg: sug > 0 ? Math.max(boR, sug) : boR,
           grab: market > 0 ? market * 0.95 : boR * 0.95 };
       }
@@ -2446,10 +2594,10 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     const tier = itTier(key) || 1;
     // 单件实际秒数：一次产出 ÷ 产量加成（鱼干 + 辅料）之后摊到一件
     const perCraftYield = 1 + fqPotBonus('yield', tier) + fqAuxYield(tier);
-    const m = fqMeasured(key);
-    let unit = rc.u / perCraftYield;
-    let measured = false;
-    if (m && m.qty > 0 && m.sec > 0) { unit = m.sec / m.qty; measured = true; }   // 离线实测优先
+    const m = fqMeasured(key), lv = fqYieldLive(key);
+    let unit = rc.u / perCraftYield, measured = false, unitSrc = 'est';
+    if (lv) { unit = lv.sec / lv.y; measured = true; unitSrc = 'live'; }         // 游戏内产量读数最准（含产量加成 / 暴击）
+    else if (m && m.qty > 0 && m.sec > 0) { unit = m.sec / m.qty; measured = true; unitSrc = 'off'; }   // 其次离线收益实测
     const dayTarget = state.target || 0;                       // 目标日均收益（金/天）
     const earn = dayTarget > 0 ? dayTarget * unit / 86400 : 0;  // 一件占的这几秒该值多少
     const mat = rc.mc || 0, up = rc.up || 0;
@@ -2473,7 +2621,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
         });
       }
     } catch (e) {}
-    return { unit: unit, mat: mat, up: up, cost: cost, earn: earn, dayTarget: dayTarget,
+    return { unit: unit, unitSrc: unitSrc, mat: mat, up: up, cost: cost, earn: earn, dayTarget: dayTarget,
       bo: bo, tg: tg, grab: grab, market: market, measured: measured, formula: formula, miss: miss, est: est, tcnt: tcnt };
   }
   function FQ_MEASURED_MARKET(name) { return FQ_MKT.byName[name] || 0; }
@@ -2482,7 +2630,9 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     const step = v >= 1e6 ? 10e3 : v >= 1e5 ? 1e3 : v >= 1e4 ? 100 : v >= 1e3 ? 10 : v >= 100 ? 5 : 1;
     return Math.ceil(v / step) * step;
   };
+  let FQ_SELL_EXPAND = 0;             // 手机上建议块默认收成一行，点「详情」才展开
   function fqSellMount() {
+    if (document.hidden) return;                 // 后台标签页不跑，省得跟游戏动画抢主线程
     if (FQ_OPT.sell === 0) { document.querySelectorAll('#fq-sell').forEach(x => x.remove()); return; }
     // 和「开始制作」面板同一条路子：先认 role=dialog，再退到最小容器，
     // 找到就插在弹窗内部（数量行上方），找不到宁可不画，绝不挂到页面外层
@@ -2493,12 +2643,18 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
       if (t.indexOf('可自由定价') >= 0 || t.indexOf('发布出售挂牌') >= 0) { dlg = dds[i]; break; }
     }
     if (!dlg) {
+      // 兜底找弹窗：只看叶子级容器，用 textContent（不触发重排）。
+      // 以前对全页每个 div 取 innerText，每 0.9 秒强制同步排版一次，会把游戏里的 CSS 动画（进度条）拖到掉帧
       let bl = 1e9;
       const all = document.querySelectorAll('div,section,form');
       for (let i = 0; i < all.length; i++) {
-        const t = String(all[i].innerText || '');
+        const el = all[i];
+        if (el.childElementCount > 40) continue;
+        const t = String(el.textContent || '');
+        if (t.length < 40 || t.length > 3000) continue;
         if (t.indexOf('可自由定价') < 0 || t.indexOf('手续费') < 0) continue;
-        if (t.length < bl) { bl = t.length; dlg = all[i]; }
+        if (el.offsetParent === null) continue;
+        if (t.length < bl) { bl = t.length; dlg = el; }
       }
     }
     const olds = document.querySelectorAll('#fq-sell');
@@ -2535,12 +2691,15 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
       row('建议', tg, '市价 × 0.98', '#4dd6b0'),
       row('抢单', grab, '市价 × 0.95，想快出手', '#f5c451'),
     ] : a.res ? [
-      '<div style="opacity:.65;margin-bottom:2px">采集资源 · ' + (typeof escHtml === 'function' ? escHtml(a.base) : a.base) + ' · 自采 ' + a.unit.toFixed(2) + ' 秒/件</div>',
+      '<div style="opacity:.65;margin-bottom:2px">采集资源 · ' + (typeof escHtml === 'function' ? escHtml(a.base) : a.base) + ' · 自采 ' + a.unit.toFixed(2) + ' 秒/件' +
+        (a.unitSrc === 'live' ? '（在线读数）' : a.unitSrc === 'off' ? '（离线样本）' : '（基础产量）') + '</div>',
       row('保本', fqRoundNice(a.bo) || '—', '自采 ' + a.unit.toFixed(2) + ' 秒/件，按你设的日均 ' + fmtMoney(state.target || 0) + ' 折算 ÷ 0.97', '#9fc4ff'),
       row('建议', tg, a.last > 0 ? '最近成交价 ' + fmtMoney(a.last) : (a.market > 0 ? '市价 ' + fmtMoney(a.market) : '（暂无行情）'), '#4dd6b0'),
       row('抢单', grab, a.market > 0 ? '市价 ' + fmtMoney(a.market) + ' × 0.95，想快出手' : '保本 × 0.95', '#f5c451'),
     ] : [
-      '<div style="opacity:.65;margin-bottom:2px">' + (a.measured ? '按离线实测 ' + a.unit.toFixed(1) + ' 秒/件' : '估算 ' + a.unit.toFixed(1) + ' 秒/件（用材料市价 + 配方工时）') + '</div>',
+      '<div style="opacity:.65;margin-bottom:2px">' + (a.unitSrc === 'live' ? '按游戏内产量读数 ' + a.unit.toFixed(1) + ' 秒/件（含产量加成 / 暴击）'
+        : a.unitSrc === 'off' ? '按离线收益实测 ' + a.unit.toFixed(1) + ' 秒/件'
+        : '估算 ' + a.unit.toFixed(1) + ' 秒/件（用材料市价 + 配方工时）') + '</div>',
       row('保本', bo, '材料 ' + fmtMoney(a.mat) +
           (a.tcnt ? '（' + a.tcnt + ' 项无市价，按自采时间成本计）' : '') +
           (a.est ? '（' + a.est + ' 项按同阶中位价估）' : '') +
@@ -2560,34 +2719,89 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
       const gain = net - a.cost;                              // 扣掉成本（资源是自采工时）后净多少
       const dayNet = gain / a.unit * 86400;
       const pctOf = v => (a.dayTarget > 0 ? Math.round(v / a.dayTarget * 100) : 0);
-      const good = !(a.dayTarget > 0) || dayTotal >= a.dayTarget;
+      // 颜色口径：① 填的价比保本还低 → 必红；② 有目标日产时，拿页面真正显示的那个数（资源看到手日均，制造看扣成本后的净日均）去比
+      const belowBo = a.bo > 0 && pv < a.bo - 1e-6;
+      const pctVal = a.res ? dayTotal : dayNet;
+      const good = !belowBo && (!(a.dayTarget > 0) || pctVal >= a.dayTarget);
       const line = a.res
         ? '按 ' + fmtMoney(pv) + ' 卖：到手 ' + fmtMoney(net) + '/件 → 日均 ' + fmtMoney(dayTotal) +
           (a.dayTarget > 0 ? '（目标 ' + pctOf(dayTotal) + '%）' : '') +
+          (belowBo ? ' · 低于保本 ' + fmtMoney(a.bo) : '') +
           ' · 扣自采工时 ' + fmtMoney(a.cost) + ' 后净 ' + fmtMoney(gain) + '/件'
         : '按 ' + fmtMoney(pv) + ' 卖：每件净 ' + fmtMoney(gain) + ' · 折日均 ' + fmtMoney(dayNet) +
-          (a.dayTarget > 0 ? '（目标 ' + pctOf(dayNet) + '%）' : '');
+          (a.dayTarget > 0 ? '（目标 ' + pctOf(dayNet) + '%）' : '') +
+          (belowBo ? ' · 低于保本 ' + fmtMoney(a.bo) : '');
       parts.push('<div style="margin-top:3px;color:' + (good ? '#4dd6b0' : '#ef6b6b') + '">' + line + '</div>');
     }
-    box.innerHTML = parts.join('') +
-      '<div style="margin-top:6px;display:flex;gap:6px">' +
-      (a.tool ? [[tg, '填建议'], [grab, '填抢单']]
-      : (a.res ? [[bo, '填保本'], [tg, '填建议'], [grab, '填抢单']]
-        : [[bo, '填保本'], [tg, '填目标'], [grab, '填抢单']])).map(x =>
-        '<button type="button" data-v="' + x[0] + '" style="padding:3px 9px;border-radius:6px;border:1px solid #3d6a60;' +
-        'background:#1b2a28;color:#4dd6b0;font-size:12px;cursor:pointer">' + x[1] + '</button>').join('') + '</div>';
+    // 手机（窄屏）上默认只留一行：胶囊级高度，不会把下面的「发布出售挂牌」挤出屏幕
+    const narrowSell = window.innerWidth < 620;
+    const chipSet = (a.tool ? [[tg, '建议'], [grab, '抢单']]
+      : (a.res ? [[bo, '保本'], [tg, '建议'], [grab, '抢单']]
+        : [[bo, '保本'], [tg, '目标'], [grab, '抢单']]));
+    const mkChip = (v, label) => '<button type="button" data-v="' + v + '" style="flex:none;padding:3px 9px;' +
+      'border-radius:999px;border:1px solid #3d6a60;background:#1b2a28;color:#4dd6b0;font-size:12px;cursor:pointer">' +
+      label + '</button>';
+    const moreBtn = (t) => '<button type="button" data-more="1" style="flex:none;margin-left:auto;padding:3px 8px;' +
+      'border-radius:999px;border:1px solid #33424d;background:transparent;color:#8fa0ae;font-size:12px;cursor:pointer">' + t + '</button>';
+
+    // 展开时让整个出售窗口能滚动，保证「发布出售挂牌」永远够得着；收起就还原
+    if (narrowSell && FQ_SELL_EXPAND) {
+      if (!dlg.getAttribute('data-fqscroll')) {
+        dlg.setAttribute('data-fqscroll', '1');
+        dlg.setAttribute('data-fqprev', dlg.style.overflowY || '');
+      }
+      dlg.style.maxHeight = '86vh';
+      dlg.style.overflowY = 'auto';
+      dlg.style.overscrollBehavior = 'contain';
+      dlg.style.webkitOverflowScrolling = 'touch';
+    } else if (dlg.getAttribute('data-fqscroll')) {
+      dlg.style.maxHeight = '';
+      dlg.style.overflowY = dlg.getAttribute('data-fqprev') || '';
+      dlg.style.overscrollBehavior = '';
+      dlg.style.webkitOverflowScrolling = '';
+      dlg.removeAttribute('data-fqscroll');
+      dlg.removeAttribute('data-fqprev');
+    }
+
+    if (narrowSell && !FQ_SELL_EXPAND) {
+      box.style.cssText = 'margin:0 0 6px;padding:5px 7px;border:1px dashed #3d6a60;border-radius:8px;' +
+        'background:rgba(77,214,176,.06);font-size:12px;line-height:1.5;color:#cfd8e3;' +
+        'width:auto;max-width:100%;box-sizing:border-box';
+      box.innerHTML = '<div style="display:flex;align-items:center;gap:5px;overflow-x:auto;white-space:nowrap;' +
+        '-webkit-overflow-scrolling:touch;scrollbar-width:none">' +
+        '<span style="flex:none;opacity:.55;font-size:11px;font-variant-numeric:tabular-nums">' +
+          a.unit.toFixed(1) + 's/件</span>' +
+        chipSet.map(x => mkChip(x[0], x[1] + ' ' + fmtMoney(x[0]))).join('') +
+        moreBtn('▼') + '</div>';
+    } else {
+      box.style.cssText = 'margin:0 0 8px;padding:7px 9px;border:1px dashed #3d6a60;border-radius:8px;' +
+        'background:rgba(77,214,176,.06);font-size:12px;line-height:1.7;color:#cfd8e3;' +
+        'width:auto;max-width:100%;box-sizing:border-box' +
+        (narrowSell ? ';max-height:44vh;overflow-y:auto;-webkit-overflow-scrolling:touch' : '');
+      box.innerHTML = parts.join('') +
+        '<div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
+        chipSet.map(x => '<button type="button" data-v="' + x[0] + '" style="padding:3px 9px;border-radius:6px;' +
+          'border:1px solid #3d6a60;background:#1b2a28;color:#4dd6b0;font-size:12px;cursor:pointer">' + x[1] + '</button>').join('') +
+        (narrowSell ? moreBtn('收起') : '') + '</div>';
+    }
+
     const btns = box.querySelectorAll('button');
     for (let i = 0; i < btns.length; i++) {
       btns[i].onclick = ev => {
         ev.preventDefault(); ev.stopPropagation();
-        const val = ev.currentTarget.getAttribute('data-v');
-        const inp = dlg.querySelector('input');
-        if (inp) {
-          inp.focus();
-          inp.value = String(val);
-          inp.dispatchEvent(new Event('input', { bubbles: true }));
-          inp.dispatchEvent(new Event('change', { bubbles: true }));
+        const t = ev.currentTarget;
+        if (t.getAttribute('data-more')) {
+          FQ_SELL_EXPAND = FQ_SELL_EXPAND ? 0 : 1;
+          try { fqSellMount(); } catch (e) {}
+          return;
         }
+        const val = t.getAttribute('data-v');
+        const inp = dlg.querySelector('input');
+        if (!inp || val == null) return;
+        inp.focus();
+        inp.value = String(val);
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
       };
     }
   }
@@ -2643,6 +2857,9 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
 
     let bar = old;
     if (!bar) { bar = document.createElement('span'); bar.className = 'fq-inlbar'; }
+    const _sig = [col, lbl, lo, inf.lv, tgt, times, Math.round(sec * 100), need, xpPer, window.innerWidth < 520 ? 1 : 0].join('|');
+    if (bar._sig === _sig && bar.parentElement === bi.host) return;
+    bar._sig = _sig;
     bar.style.cssText = 'display:inline-flex;align-items:center;gap:7px;margin-left:8px;padding:2px 8px;' +
       'border-radius:999px;background:rgba(255,255,255,.07);font-size:12px;line-height:1.6;white-space:nowrap;' +
       'color:' + col + ';font-variant-numeric:tabular-nums;';
@@ -2668,6 +2885,7 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     bar.appendChild(gear);
     if (bar.parentElement !== bi.host) bi.host.appendChild(bar);
     fqRenderLiveChip(bi.host);
+    try { fqOffHint(bi.host); } catch (e) {}
   }
 
   /* ---------------- 胶囊设置：贴在胶囊旁的小浮窗 ---------------- */
@@ -2916,9 +3134,21 @@ body::after{content:"点击左上「价」图标展开定价器";position:fixed;
     if (!host || host.__fqInlWatch) return;
     host.__fqInlWatch = 1;
     let timer = 0;
-    new MutationObserver(() => {
-      clearTimeout(timer);
-      timer = setTimeout(() => { try { renderInline(); } catch (e) {} }, 400);
+    new MutationObserver(rs => {
+      for (let i = 0; i < rs.length; i++) {
+        const r = rs[i], t = r.target;
+        if (t && t.closest && t.closest('.fq-inlbar,.fq-livebar,.fq-offhint')) continue;
+        let own = true;
+        const ns = Array.prototype.slice.call(r.addedNodes).concat(Array.prototype.slice.call(r.removedNodes));
+        for (let j = 0; j < ns.length; j++) {
+          const nd = ns[j];
+          if (nd.nodeType !== 1 || !/(^| )fq-/.test(String(nd.className || ''))) { own = false; break; }
+        }
+        if (own) continue;
+        clearTimeout(timer);
+        timer = setTimeout(() => { try { renderInline(); } catch (e) {} }, 400);
+        return;
+      }
     }).observe(host, { childList: true, subtree: true });
   }
 
